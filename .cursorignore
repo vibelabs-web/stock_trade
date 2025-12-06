@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+out/
+
+# Logs
+*.log
+.backend.pid
+.frontend.pid
+
+# Config
+.env.local
+user_config.toml
+trade_log.csv
+
+# Secrets
+.streamlit/secrets.toml
+

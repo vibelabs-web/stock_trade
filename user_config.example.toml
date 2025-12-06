@@ -1,0 +1,16 @@
+# 사용자 설정 파일 예제
+# 이 파일을 참고하여 user_config.toml을 생성할 수 있습니다.
+# 앱을 실행하면 자동으로 user_config.toml이 생성됩니다.
+
+[stock]
+symbol = "005930"
+name = "삼성전자"
+market = "KOSPI"
+
+[trading]
+total_capital = 3000000
+k_value = 0.5
+test_mode = false
+
+last_updated = ""
+
