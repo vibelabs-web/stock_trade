@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { SettingsModal } from '@/components/settings-modal';
 import { api, Config, TradeLog, TradingStatus } from '@/lib/api';
 import { formatCurrency, formatNumber } from '@/lib/utils';
-import { Settings, Play, Square, RefreshCw, TrendingUp, BarChart3 } from 'lucide-react';
+import { Settings, Play, Square, RefreshCw, TrendingUp, BarChart3, Trash2 } from 'lucide-react';
 import { BacktestModal } from '@/components/backtest-modal';
 
 export default function Home() {
@@ -246,10 +246,34 @@ export default function Home() {
         {/* 매매 기록 */}
         <Card>
           <CardHeader>
-            <CardTitle>매매 기록</CardTitle>
-            <CardDescription>
-              총 {logsData?.total || 0}건의 매매 기록
-            </CardDescription>
+            <div className="flex items-center justify-between">
+              <div>
+                <CardTitle>매매 기록</CardTitle>
+                <CardDescription>
+                  총 {logsData?.total || 0}건의 매매 기록
+                </CardDescription>
+              </div>
+              {logsData && logsData.logs.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-red-500 hover:text-red-600 hover:bg-red-50"
+                  onClick={async () => {
+                    if (confirm('모든 매매 기록을 삭제하시겠습니까?')) {
+                      try {
+                        await api.trading.deleteLogs();
+                        mutateLogs();
+                      } catch (error) {
+                        console.error('삭제 실패:', error);
+                      }
+                    }
+                  }}
+                >
+                  <Trash2 className="h-4 w-4 mr-1" />
+                  기록 삭제
+                </Button>
+              )}
+            </div>
           </CardHeader>
           <CardContent>
             {logsData && logsData.logs.length > 0 ? (

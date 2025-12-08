@@ -10,6 +10,30 @@ def get_current_price(code, token):
     """
     return kis_api.get_current_price(code, token)
 
+
+def get_today_open_price(code, token):
+    """
+    오늘 시가(장 시작가)를 조회합니다.
+    분봉 데이터에서 09:00의 시가를 가져옵니다.
+    """
+    current_time_str = datetime.now().strftime("%H%M%S")
+    df = kis_api.get_minute_ohlcv(code, token, time=current_time_str)
+
+    if df is None or df.empty:
+        return None
+
+    # 오늘 데이터만 필터
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    df['DateStr'] = df['Datetime'].dt.strftime("%Y-%m-%d")
+    today_df = df[df['DateStr'] == today_str]
+
+    if today_df.empty:
+        return None
+
+    # 가장 이른 시간(09:00)의 시가 반환
+    today_df = today_df.sort_values('Datetime')
+    return int(today_df.iloc[0]['Open'])
+
 def get_14min_range(code, token):
     """
     Calculates the High-Low range for the first 14 minutes (09:00 - 09:14).

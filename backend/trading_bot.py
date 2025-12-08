@@ -164,67 +164,98 @@ class TradingBot:
                     self.update_status("❌ 인증 실패")
                     return
 
-            # ===== Phase 1: 09:00~09:14 관망 및 데이터 수집 =====
-            self.update_status("⏳ 14분 변동폭 측정 대기 중...")
+            # ===== Phase 1: 시작 시점부터 14분간 변동폭 측정 =====
+            from datetime import timedelta
 
+            now = self.get_current_time()
+            market_close = now.replace(hour=15, minute=20, second=0)
+
+            # 장 마감 후 시작 체크
+            if now > market_close:
+                self.update_status("⏹ 장 마감 후입니다. 내일 다시 시도해주세요.")
+                return
+
+            # 시작 시점 기록 및 14분 후 종료 시점 계산
+            start_time = now
+            range_end_time = start_time + timedelta(minutes=14)
+
+            # 최초 시가 기록
+            if self.test_mode:
+                self.current_price = self.get_test_price()
+            else:
+                self.current_price = logic.get_current_price(code, self.token)
+
+            self.open_price = self.current_price
+            self.update_status(f"📌 시가 기록: {self.open_price:,}원")
+            await asyncio.sleep(1)
+
+            # 14분 변동폭 측정용 변수
+            high_price = self.open_price
+            low_price = self.open_price
+
+            self.update_status("⏳ 14분 변동폭 측정 시작...")
+
+            # 14분간 고가/저가 추적
             while self.running:
                 now = self.get_current_time()
-                market_open = now.replace(hour=9, minute=0, second=0)
-                range_end = now.replace(hour=9, minute=14, second=0)
 
-                # 장 시작 전
-                if now < market_open:
-                    self.update_status("⏰ 장 시작 대기 중 (09:00 전)")
-                    if self.test_mode:
-                        self.advance_test_time(5)  # 테스트: 5분 진행
-                    await asyncio.sleep(1 if self.test_mode else 10)
-                    continue
+                # 14분 경과 체크
+                if now >= range_end_time:
+                    break
 
-                # 09:00~09:14: 변동폭 측정 중
-                if now <= range_end:
-                    if self.test_mode:
-                        range_data = self.get_test_14min_range()
-                        self.current_price = self.get_test_price()
-                    else:
-                        range_data = logic.get_14min_range(code, self.token)
-                        self.current_price = logic.get_current_price(code, self.token)
+                # 현재가 조회
+                if self.test_mode:
+                    self.current_price = self.get_test_price()
+                    self.advance_test_time(1)
+                else:
+                    self.current_price = logic.get_current_price(code, self.token)
 
-                    self.open_price = self.current_price if self.open_price is None else self.open_price
-                    self.range_14min = range_data['range']
+                if self.current_price:
+                    # 고가/저가 업데이트
+                    if self.current_price > high_price:
+                        high_price = self.current_price
+                    if self.current_price < low_price:
+                        low_price = self.current_price
 
-                    # 임시 목표가 계산 (아직 확정 아님)
-                    if self.open_price and self.range_14min:
-                        self.target_price = int(self.open_price + (self.range_14min * k_value))
+                    # 현재 변동폭
+                    self.range_14min = high_price - low_price
 
-                    remaining = (range_end - now).seconds // 60
-                    self.update_status(f"📊 변동폭 측정 중... (남은 시간: {remaining}분)")
+                    # 임시 목표가 계산
+                    self.target_price = int(self.open_price + (self.range_14min * k_value))
 
-                    if self.test_mode:
-                        self.advance_test_time(2)  # 테스트: 2분씩 진행
-                    await asyncio.sleep(1 if self.test_mode else 5)
-                    continue
+                    # 남은 시간 계산
+                    remaining_seconds = (range_end_time - now).total_seconds()
+                    remaining_min = int(remaining_seconds // 60)
+                    remaining_sec = int(remaining_seconds % 60)
 
-                # 09:14 이후: 변동폭 확정
-                break
+                    self.update_status(
+                        f"📊 변동폭 측정 중... (남은 시간: {remaining_min}분 {remaining_sec}초)\n"
+                        f"고가: {high_price:,}원 / 저가: {low_price:,}원 / 변동폭: {self.range_14min:,}원"
+                    )
+
+                await asyncio.sleep(1 if self.test_mode else 2)
 
             if not self.running:
                 return
 
-            # ===== Phase 2: 전략 수립 (09:14:00) =====
             # 14분 변동폭 확정
+            self.range_14min = high_price - low_price
+
+            # ===== Phase 2: 전략 수립 =====
+            # ATR 조회
             if self.test_mode:
-                range_data = self.get_test_14min_range()
-                self.current_price = self.get_test_price()
                 self.atr = self.get_test_atr()
             else:
-                range_data = logic.get_14min_range(code, self.token)
-                self.current_price = logic.get_current_price(code, self.token)
                 self.atr = logic.get_daily_atr(code, self.token)
 
-            self.range_14min = range_data['range']
+            # 데이터 검증
+            if self.open_price is None or self.open_price == 0:
+                self.update_status("❌ 시가 데이터를 가져올 수 없습니다.")
+                return
 
-            if self.open_price is None:
-                self.open_price = self.current_price
+            if self.range_14min is None or self.range_14min == 0:
+                self.update_status("❌ 14분 변동폭이 0입니다. 가격 변동이 없습니다.")
+                return
 
             # 목표가 확정
             self.target_price = int(self.open_price + (self.range_14min * k_value))

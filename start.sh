@@ -69,7 +69,7 @@ if [ ! -f ".env.local" ]; then
     cp .env.local.example .env.local
 fi
 
-echo -e "${GREEN}✅ 프론트엔드 서버를 시작합니다 (포트 3000)${NC}"
+echo -e "${GREEN}✅ 프론트엔드 서버를 시작합니다 (포트 3001)${NC}"
 npm run dev > ../frontend.log 2>&1 &
 FRONTEND_PID=$!
 
@@ -82,7 +82,7 @@ echo "======================================"
 echo ""
 echo "📡 백엔드 API:    http://localhost:8000"
 echo "📄 API 문서:      http://localhost:8000/docs"
-echo "🌐 프론트엔드:    http://localhost:3000"
+echo "🌐 프론트엔드:    http://localhost:3001"
 echo ""
 echo "PID: Backend=$BACKEND_PID, Frontend=$FRONTEND_PID"
 echo ""

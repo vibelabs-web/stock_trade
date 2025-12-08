@@ -368,6 +368,23 @@ async def get_trade_logs():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"로그 조회 실패: {str(e)}")
 
+
+@app.delete("/api/trading/logs")
+async def delete_trade_logs():
+    """매매 기록 전체 삭제"""
+    try:
+        LOG_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "trade_log.csv")
+
+        if os.path.isfile(LOG_FILE):
+            os.remove(LOG_FILE)
+            return {"success": True, "message": "매매 기록이 삭제되었습니다."}
+        else:
+            return {"success": True, "message": "삭제할 매매 기록이 없습니다."}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"로그 삭제 실패: {str(e)}")
+
+
 # ===== 백테스트 관련 =====
 
 class BacktestRequest(BaseModel):

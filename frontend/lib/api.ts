@@ -164,6 +164,10 @@ export const api = {
       const response = await apiClient.get('/api/trading/logs');
       return response.data;
     },
+    deleteLogs: async (): Promise<{ success: boolean; message: string }> => {
+      const response = await apiClient.delete('/api/trading/logs');
+      return response.data;
+    },
   },
 
   // 백테스트
