@@ -1,12 +1,13 @@
 """
 자동매매 봇 로직
 래리 윌리엄스 변동성 돌파 전략 + ATR 리스크 관리
+멀티 종목 지원
 """
 import asyncio
 import os
 import csv
 from datetime import datetime, time as dtime
-from typing import Optional, Callable
+from typing import Optional, Callable, Dict, List
 import random
 
 # 한국 시간대 설정
@@ -25,12 +26,18 @@ import config_manager
 
 
 class TradingBot:
-    """자동매매 봇 클래스"""
+    """자동매매 봇 클래스 (개별 종목용)"""
 
-    def __init__(self, on_status_update: Optional[Callable] = None):
+    def __init__(self, stock_code: str = None, stock_name: str = None,
+                 capital: int = None, on_status_update: Optional[Callable] = None):
         self.running = False
         self.status = "대기"
         self.on_status_update = on_status_update
+
+        # 종목 정보 (멀티 종목 지원)
+        self.stock_code = stock_code
+        self.stock_name = stock_name
+        self.capital = capital  # 이 종목에 배분된 자본금
 
         # 매매 상태
         self.current_price: Optional[int] = None
@@ -62,6 +69,8 @@ class TradingBot:
         self.status = status
         if self.on_status_update:
             self.on_status_update({
+                "stock_code": self.stock_code,
+                "stock_name": self.stock_name,
                 "status": status,
                 "current_price": self.current_price,
                 "target_price": self.target_price,
@@ -166,9 +175,21 @@ class TradingBot:
             self.config = config_manager.load_config()
             self.test_mode = self.config.get('trading', {}).get('test_mode', False)
 
-            code = self.config['stock']['symbol']
+            # 멀티 종목 모드: 생성자에서 받은 종목코드 사용
+            # 단일 모드(하위 호환): config에서 읽기
+            if self.stock_code:
+                code = self.stock_code
+            else:
+                # 하위 호환: 기존 단일 종목 모드
+                stock_config = config_manager.get_stock_config(self.config)
+                code = stock_config['symbol']
+                self.stock_code = code
+                self.stock_name = stock_config.get('name', code)
+
             k_value = self.config['trading']['k_value']
-            total_capital = self.config['trading']['total_capital']
+
+            # 자본금: 멀티 종목이면 배분된 금액, 아니면 전체 자본
+            total_capital = self.capital if self.capital else self.config['trading']['total_capital']
 
             # 테스트 모드 초기화
             if self.test_mode:
@@ -608,12 +629,185 @@ class TradingBot:
         self.update_status("⏹ 중지됨")
 
 
-# 전역 봇 인스턴스
+# ===== 멀티 봇 매니저 =====
+
+class MultiBotManager:
+    """
+    멀티 종목 봇 매니저
+    여러 종목의 봇을 병렬로 관리합니다.
+    """
+
+    def __init__(self, on_status_update: Optional[Callable] = None):
+        self.bots: Dict[str, TradingBot] = {}  # {종목코드: TradingBot}
+        self.tasks: Dict[str, asyncio.Task] = {}  # {종목코드: asyncio.Task}
+        self.on_status_update = on_status_update
+        self.running = False
+        self.token = None
+
+    def get_all_statuses(self) -> Dict[str, dict]:
+        """모든 봇의 상태 반환"""
+        statuses = {}
+        for code, bot in self.bots.items():
+            statuses[code] = {
+                "stock_code": bot.stock_code,
+                "stock_name": bot.stock_name,
+                "status": bot.status,
+                "current_price": bot.current_price,
+                "target_price": bot.target_price,
+                "open_price": bot.open_price,
+                "range_14min": bot.range_14min,
+                "atr": bot.atr,
+                "atr_pct": bot.atr_pct,
+                "risk_level": bot.risk_level,
+                "buy_qty": bot.buy_qty,
+                "bought": bot.bought,
+                "buy_price": bot.buy_price,
+                "sold": bot.sold,
+                "sell_price": bot.sell_price,
+                "profit_loss": bot.profit_loss,
+                "profit_loss_pct": bot.profit_loss_pct,
+                "running": bot.running
+            }
+        return statuses
+
+    def get_status(self, stock_code: str) -> Optional[dict]:
+        """특정 종목의 상태 반환"""
+        if stock_code in self.bots:
+            bot = self.bots[stock_code]
+            return {
+                "stock_code": bot.stock_code,
+                "stock_name": bot.stock_name,
+                "status": bot.status,
+                "current_price": bot.current_price,
+                "target_price": bot.target_price,
+                "open_price": bot.open_price,
+                "range_14min": bot.range_14min,
+                "atr": bot.atr,
+                "atr_pct": bot.atr_pct,
+                "risk_level": bot.risk_level,
+                "buy_qty": bot.buy_qty,
+                "bought": bot.bought,
+                "buy_price": bot.buy_price,
+                "sold": bot.sold,
+                "sell_price": bot.sell_price,
+                "profit_loss": bot.profit_loss,
+                "profit_loss_pct": bot.profit_loss_pct,
+                "running": bot.running
+            }
+        return None
+
+    def _on_bot_status_update(self, state: dict):
+        """개별 봇의 상태 업데이트 콜백"""
+        if self.on_status_update:
+            # 전체 상태를 함께 전달
+            self.on_status_update({
+                "type": "bot_update",
+                "stock_code": state.get("stock_code"),
+                "state": state,
+                "all_statuses": self.get_all_statuses()
+            })
+
+    async def start(self):
+        """모든 활성 종목에 대해 봇 시작"""
+        self.running = True
+
+        # 설정 로드
+        config = config_manager.load_config()
+        enabled_stocks = config_manager.get_enabled_stocks(config)
+
+        if not enabled_stocks:
+            print("[MultiBotManager] 활성화된 종목이 없습니다.")
+            return
+
+        # 토큰 발급 (한 번만)
+        test_mode = config.get('trading', {}).get('test_mode', False)
+        if not test_mode:
+            self.token = kis_auth.auth()
+            if not self.token:
+                print("[MultiBotManager] 인증 실패")
+                return
+
+        # 종목당 자본금 계산
+        capital_per_stock = config_manager.get_capital_per_stock(config)
+
+        print(f"[MultiBotManager] {len(enabled_stocks)}개 종목 시작, 종목당 자본금: {capital_per_stock:,}원")
+
+        # 각 종목별 봇 생성 및 시작
+        for stock in enabled_stocks:
+            code = stock['symbol']
+            name = stock['name']
+
+            # 봇 생성
+            bot = TradingBot(
+                stock_code=code,
+                stock_name=name,
+                capital=capital_per_stock,
+                on_status_update=self._on_bot_status_update
+            )
+
+            # 토큰 공유 (실전 모드)
+            if self.token:
+                bot.token = self.token
+
+            self.bots[code] = bot
+
+            # 비동기 태스크로 실행
+            task = asyncio.create_task(bot.run())
+            self.tasks[code] = task
+
+            print(f"[MultiBotManager] {name}({code}) 봇 시작")
+
+        # 모든 태스크 완료 대기
+        if self.tasks:
+            await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+
+    async def stop(self):
+        """모든 봇 중지"""
+        self.running = False
+
+        # 모든 봇 중지 요청
+        for code, bot in self.bots.items():
+            bot.stop()
+            print(f"[MultiBotManager] {bot.stock_name}({code}) 봇 중지 요청")
+
+        # 태스크 취소
+        for code, task in self.tasks.items():
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+        self.bots.clear()
+        self.tasks.clear()
+
+    def stop_sync(self):
+        """동기 중지 (API 호출용)"""
+        self.running = False
+        for code, bot in self.bots.items():
+            bot.stop()
+
+    def is_running(self) -> bool:
+        """실행 중인 봇이 있는지 확인"""
+        return any(bot.running for bot in self.bots.values())
+
+    def get_running_count(self) -> int:
+        """실행 중인 봇 수"""
+        return sum(1 for bot in self.bots.values() if bot.running)
+
+
+# ===== 전역 인스턴스 =====
+
+# 단일 봇 인스턴스 (하위 호환)
 _bot_instance: Optional[TradingBot] = None
+
+# 멀티 봇 매니저 인스턴스
+_manager_instance: Optional[MultiBotManager] = None
 
 
 def get_bot() -> TradingBot:
-    """봇 인스턴스 반환"""
+    """(하위 호환) 단일 봇 인스턴스 반환"""
     global _bot_instance
     if _bot_instance is None:
         _bot_instance = TradingBot()
@@ -621,7 +815,22 @@ def get_bot() -> TradingBot:
 
 
 def create_new_bot(on_status_update: Optional[Callable] = None) -> TradingBot:
-    """새 봇 인스턴스 생성"""
+    """(하위 호환) 새 단일 봇 인스턴스 생성"""
     global _bot_instance
-    _bot_instance = TradingBot(on_status_update)
+    _bot_instance = TradingBot(on_status_update=on_status_update)
     return _bot_instance
+
+
+def get_manager() -> MultiBotManager:
+    """멀티 봇 매니저 인스턴스 반환"""
+    global _manager_instance
+    if _manager_instance is None:
+        _manager_instance = MultiBotManager()
+    return _manager_instance
+
+
+def create_new_manager(on_status_update: Optional[Callable] = None) -> MultiBotManager:
+    """새 멀티 봇 매니저 인스턴스 생성"""
+    global _manager_instance
+    _manager_instance = MultiBotManager(on_status_update)
+    return _manager_instance

@@ -1,11 +1,12 @@
 """
 한국투자증권 자동매매 백엔드 API
 FastAPI 기반 RESTful API 서버
+멀티 종목 지원
 """
 from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Dict
 from datetime import datetime
 import asyncio
 import sys
@@ -22,8 +23,8 @@ import backtest
 
 app = FastAPI(
     title="한국투자증권 자동매매 API",
-    description="모의투자 자동매매 시스템 백엔드 API",
-    version="2.0.0"
+    description="모의투자 자동매매 시스템 백엔드 API (멀티 종목 지원)",
+    version="3.0.0"
 )
 
 # CORS 설정 (Next.js 개발 서버 허용)
@@ -56,6 +57,18 @@ class TradingConfig(BaseModel):
     take_profit_multiplier: Optional[float] = 1.0  # 변동폭 비례 승수
     take_profit_pct: Optional[float] = 3.0  # 고정 % 익절
 
+# 멀티 종목 설정
+class StockConfigItem(BaseModel):
+    symbol: str
+    name: str
+    market: str
+    enabled: bool = True
+
+class ConfigUpdateV2(BaseModel):
+    stocks: Optional[List[StockConfigItem]] = None
+    trading: Optional[TradingConfig] = None
+
+# 하위 호환용
 class StockConfig(BaseModel):
     symbol: str
     name: str
@@ -63,6 +76,7 @@ class StockConfig(BaseModel):
 
 class ConfigUpdate(BaseModel):
     stock: Optional[StockConfig] = None
+    stocks: Optional[List[StockConfigItem]] = None  # 멀티 종목
     trading: Optional[TradingConfig] = None
 
 class TradeRecord(BaseModel):
@@ -73,9 +87,12 @@ class TradeRecord(BaseModel):
     quantity: int
     atr: float
 
-class TradingStatus(BaseModel):
-    status: str  # 대기, 실행중, 매수완료, 중지
-    bot_running: bool = False
+# 개별 종목 상태
+class StockTradingStatus(BaseModel):
+    stock_code: str
+    stock_name: str
+    status: str
+    running: bool = False
     current_price: Optional[int] = None
     target_price: Optional[int] = None
     open_price: Optional[int] = None
@@ -85,31 +102,44 @@ class TradingStatus(BaseModel):
     risk_level: Optional[str] = None
     buy_qty: int = 0
     bought: bool = False
+    buy_price: Optional[int] = None
+    sold: bool = False
+    sell_price: Optional[int] = None
+    profit_loss: Optional[int] = None
+    profit_loss_pct: Optional[float] = None
 
-# ===== Global State (실제로는 Redis 등 사용 권장) =====
-trading_state = {
-    "status": "대기",
-    "bot_running": False,
-    "current_price": None,
-    "target_price": None,
-    "open_price": None,
-    "range_14min": None,
-    "atr": None,
-    "atr_pct": None,
-    "risk_level": None,
-    "buy_qty": 0,
-    "bought": False
-}
+# 전체 매매 상태
+class MultiTradingStatus(BaseModel):
+    bot_running: bool = False
+    running_count: int = 0
+    total_count: int = 0
+    stocks: Dict[str, StockTradingStatus] = {}
 
-# 봇 인스턴스
-_bot_task: Optional[asyncio.Task] = None
+# ===== Global State =====
+trading_states: Dict[str, dict] = {}  # {종목코드: 상태}
+manager_running = False
+
+# 봇 매니저 태스크
+_manager_task: Optional[asyncio.Task] = None
 
 
-def on_bot_status_update(state: dict):
-    """봇 상태 업데이트 콜백"""
-    global trading_state
-    trading_state.update(state)
-    trading_state["bot_running"] = state.get("status", "").startswith(("⏳", "📊", "✅", "👀", "🚀", "🛠"))
+def on_manager_status_update(state: dict):
+    """멀티봇 매니저 상태 업데이트 콜백"""
+    global trading_states, manager_running
+
+    if state.get("type") == "bot_update":
+        # 개별 봇 상태 업데이트
+        stock_code = state.get("stock_code")
+        if stock_code and state.get("state"):
+            trading_states[stock_code] = state["state"]
+
+        # 전체 상태도 업데이트
+        if state.get("all_statuses"):
+            trading_states.update(state["all_statuses"])
+
+    manager = trading_bot.get_manager()
+    manager_running = manager.is_running()
+
 
 # ===== API Endpoints =====
 
@@ -118,8 +148,9 @@ async def root():
     """API 헬스 체크"""
     return {
         "message": "한국투자증권 자동매매 API",
-        "version": "2.0.0",
-        "status": "running"
+        "version": "3.0.0",
+        "status": "running",
+        "features": ["multi-stock"]
     }
 
 @app.get("/api/health")
@@ -133,34 +164,29 @@ async def health_check():
 async def get_auth_token():
     """한국투자증권 API 인증 토큰 발급"""
     try:
-        # session_state 대신 직접 토큰 발급
         from kis_auth import URL_BASE
         import requests
         import json
-        
-        # secrets.toml 대신 환경변수나 설정 파일에서 읽기
-        config = config_manager.load_config()
-        
-        # 실제로는 .env 파일이나 환경변수에서 읽어야 함
+
         import toml
         secrets_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.streamlit', 'secrets.toml')
         secrets = toml.load(secrets_path)
-        
+
         APP_KEY = secrets["APP_KEY"]
         APP_SECRET = secrets["APP_SECRET"]
-        
+
         headers = {"content-type": "application/json"}
         body = {
             "grant_type": "client_credentials",
             "appkey": APP_KEY,
             "appsecret": APP_SECRET
         }
-        
+
         PATH = "oauth2/tokenP"
         URL = f"{URL_BASE}/{PATH}"
-        
+
         res = requests.post(URL, headers=headers, data=json.dumps(body))
-        
+
         if res.status_code == 200:
             data = res.json()
             return {
@@ -170,7 +196,7 @@ async def get_auth_token():
             }
         else:
             raise HTTPException(status_code=400, detail=f"인증 실패: {res.text}")
-            
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"토큰 발급 실패: {str(e)}")
 
@@ -180,10 +206,9 @@ async def get_auth_token():
 async def search_stocks(request: StockSearchRequest):
     """종목 검색"""
     try:
-        # stock_info 모듈의 검색 함수 사용 (토큰 없이)
         import stock_info
         results = stock_info.search_stocks_by_name(request.query, request.limit)
-        
+
         return [
             StockInfo(
                 code=r['code'],
@@ -203,14 +228,13 @@ async def get_stock_info(code: str):
         token = kis_auth.auth()
         if not token:
             raise HTTPException(status_code=401, detail="인증 토큰 발급 실패")
-        
+
         info = kis_api.get_stock_info(code, token)
         if not info:
             raise HTTPException(status_code=404, detail="종목 정보를 찾을 수 없습니다")
-        
-        # 전날 종가 조회
+
         prev_close = kis_api.get_previous_close_price(code, token)
-        
+
         return {
             "code": info['code'],
             "name": info['name'],
@@ -223,6 +247,41 @@ async def get_stock_info(code: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"조회 실패: {str(e)}")
 
+# ===== 계좌 관련 =====
+
+@app.get("/api/account/balance")
+async def get_account_balance():
+    """계좌 잔고 조회"""
+    try:
+        token = kis_auth.auth()
+        if not token:
+            raise HTTPException(status_code=401, detail="인증 토큰 발급 실패")
+
+        # 예수금 조회
+        balance = kis_api.get_balance(token)
+
+        # 보유 주식 조회
+        holdings = kis_api.get_stock_holdings(token)
+
+        # 보유 주식 총 평가금액 계산
+        total_stock_value = sum(h.get('current_price', 0) * h.get('qty', 0) for h in holdings) if holdings else 0
+        total_profit_loss = sum(h.get('profit_loss', 0) for h in holdings) if holdings else 0
+
+        return {
+            "success": True,
+            "balance": balance,  # 예수금
+            "holdings": holdings or [],  # 보유 주식 리스트
+            "total_stock_value": total_stock_value,  # 주식 평가금액
+            "total_assets": balance + total_stock_value,  # 총 자산
+            "total_profit_loss": total_profit_loss  # 총 평가손익
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"잔고 조회 실패: {str(e)}")
+
+
 # ===== 설정 관련 =====
 
 @app.get("/api/config")
@@ -230,24 +289,49 @@ async def get_config():
     """현재 설정 조회"""
     try:
         config = config_manager.load_config()
+
+        # 하위 호환: stock 필드도 제공
+        if "stocks" in config and config["stocks"]:
+            first_stock = config["stocks"][0]
+            config["stock"] = {
+                "symbol": first_stock["symbol"],
+                "name": first_stock["name"],
+                "market": first_stock["market"]
+            }
+
         return config
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"설정 로드 실패: {str(e)}")
 
 @app.put("/api/config")
 async def update_config(config_update: ConfigUpdate):
-    """설정 업데이트"""
+    """설정 업데이트 (멀티 종목 지원)"""
     try:
         config = config_manager.load_config()
-        
-        if config_update.stock:
+
+        # 멀티 종목 업데이트
+        if config_update.stocks:
+            stocks_data = [
+                {
+                    "symbol": s.symbol,
+                    "name": s.name,
+                    "market": s.market,
+                    "enabled": s.enabled
+                }
+                for s in config_update.stocks
+            ]
+            config = config_manager.update_stocks_config(config, stocks_data)
+
+        # 하위 호환: 단일 종목 업데이트
+        elif config_update.stock:
             config = config_manager.update_stock_config(
                 config,
                 config_update.stock.symbol,
                 config_update.stock.name,
                 config_update.stock.market
             )
-        
+
+        # 매매 설정 업데이트
         if config_update.trading:
             config = config_manager.update_trading_config(
                 config,
@@ -258,14 +342,70 @@ async def update_config(config_update: ConfigUpdate):
                 take_profit_multiplier=config_update.trading.take_profit_multiplier,
                 take_profit_pct=config_update.trading.take_profit_pct
             )
-        
+
         if config_manager.save_config(config):
+            # 하위 호환: stock 필드 추가
+            if "stocks" in config and config["stocks"]:
+                first_stock = config["stocks"][0]
+                config["stock"] = {
+                    "symbol": first_stock["symbol"],
+                    "name": first_stock["name"],
+                    "market": first_stock["market"]
+                }
             return {"success": True, "config": config}
         else:
             raise HTTPException(status_code=500, detail="설정 저장 실패")
-            
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"설정 업데이트 실패: {str(e)}")
+
+@app.post("/api/config/stocks/add")
+async def add_stock(stock: StockConfigItem):
+    """종목 추가"""
+    try:
+        config = config_manager.load_config()
+        config = config_manager.add_stock(
+            config,
+            stock.symbol,
+            stock.name,
+            stock.market,
+            stock.enabled
+        )
+
+        if config_manager.save_config(config):
+            return {"success": True, "stocks": config.get("stocks", [])}
+        else:
+            raise HTTPException(status_code=500, detail="저장 실패")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"종목 추가 실패: {str(e)}")
+
+@app.delete("/api/config/stocks/{symbol}")
+async def remove_stock(symbol: str):
+    """종목 삭제"""
+    try:
+        config = config_manager.load_config()
+        config = config_manager.remove_stock(config, symbol)
+
+        if config_manager.save_config(config):
+            return {"success": True, "stocks": config.get("stocks", [])}
+        else:
+            raise HTTPException(status_code=500, detail="저장 실패")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"종목 삭제 실패: {str(e)}")
+
+@app.patch("/api/config/stocks/{symbol}/toggle")
+async def toggle_stock(symbol: str, enabled: bool):
+    """종목 활성화/비활성화"""
+    try:
+        config = config_manager.load_config()
+        config = config_manager.toggle_stock(config, symbol, enabled)
+
+        if config_manager.save_config(config):
+            return {"success": True, "stocks": config.get("stocks", [])}
+        else:
+            raise HTTPException(status_code=500, detail="저장 실패")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"토글 실패: {str(e)}")
 
 @app.post("/api/config/reset")
 async def reset_config():
@@ -276,32 +416,94 @@ async def reset_config():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"설정 초기화 실패: {str(e)}")
 
-# ===== 매매 관련 =====
+# ===== 매매 관련 (멀티 종목) =====
 
 @app.get("/api/trading/status")
 async def get_trading_status():
-    """매매 상태 조회"""
-    return TradingStatus(**trading_state)
+    """전체 매매 상태 조회"""
+    global trading_states, manager_running
+
+    config = config_manager.load_config()
+    enabled_stocks = config_manager.get_enabled_stocks(config)
+
+    manager = trading_bot.get_manager()
+    running_count = manager.get_running_count() if manager_running else 0
+
+    # 응답 구성
+    stocks_status = {}
+    for stock in enabled_stocks:
+        code = stock["symbol"]
+        if code in trading_states:
+            state = trading_states[code]
+            stocks_status[code] = {
+                "stock_code": code,
+                "stock_name": stock["name"],
+                "status": state.get("status", "대기"),
+                "running": state.get("running", False),
+                "current_price": state.get("current_price"),
+                "target_price": state.get("target_price"),
+                "open_price": state.get("open_price"),
+                "range_14min": state.get("range_14min"),
+                "atr": state.get("atr"),
+                "atr_pct": state.get("atr_pct"),
+                "risk_level": state.get("risk_level"),
+                "buy_qty": state.get("buy_qty", 0),
+                "bought": state.get("bought", False),
+                "buy_price": state.get("buy_price"),
+                "sold": state.get("sold", False),
+                "sell_price": state.get("sell_price"),
+                "profit_loss": state.get("profit_loss"),
+                "profit_loss_pct": state.get("profit_loss_pct")
+            }
+        else:
+            stocks_status[code] = {
+                "stock_code": code,
+                "stock_name": stock["name"],
+                "status": "대기",
+                "running": False
+            }
+
+    return {
+        "bot_running": manager_running,
+        "running_count": running_count,
+        "total_count": len(enabled_stocks),
+        "stocks": stocks_status
+    }
+
+@app.get("/api/trading/status/{stock_code}")
+async def get_stock_trading_status(stock_code: str):
+    """특정 종목 매매 상태 조회"""
+    if stock_code in trading_states:
+        return trading_states[stock_code]
+    return {"status": "대기", "stock_code": stock_code}
 
 @app.post("/api/trading/start")
 async def start_trading(background_tasks: BackgroundTasks):
-    """자동매매 시작"""
-    global _bot_task
+    """자동매매 시작 (멀티 종목)"""
+    global _manager_task, manager_running, trading_states
 
     try:
-        if trading_state["bot_running"]:
+        if manager_running:
             raise HTTPException(status_code=400, detail="이미 매매가 실행 중입니다")
 
-        # 새 봇 인스턴스 생성
-        bot = trading_bot.create_new_bot(on_status_update=on_bot_status_update)
+        # 상태 초기화
+        trading_states.clear()
 
-        # 백그라운드에서 봇 실행
-        _bot_task = asyncio.create_task(bot.run())
+        # 새 매니저 생성
+        manager = trading_bot.create_new_manager(on_status_update=on_manager_status_update)
 
-        trading_state["bot_running"] = True
-        trading_state["status"] = "시작 중..."
+        # 백그라운드에서 매니저 실행
+        _manager_task = asyncio.create_task(manager.start())
 
-        return {"success": True, "message": "자동매매가 시작되었습니다"}
+        manager_running = True
+
+        config = config_manager.load_config()
+        enabled_count = len(config_manager.get_enabled_stocks(config))
+
+        return {
+            "success": True,
+            "message": f"{enabled_count}개 종목 자동매매가 시작되었습니다"
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -309,24 +511,22 @@ async def start_trading(background_tasks: BackgroundTasks):
 
 @app.post("/api/trading/stop")
 async def stop_trading():
-    """자동매매 중지"""
-    global _bot_task
+    """자동매매 중지 (모든 종목)"""
+    global _manager_task, manager_running
 
     try:
-        # 봇 중지
-        bot = trading_bot.get_bot()
-        bot.stop()
+        manager = trading_bot.get_manager()
+        manager.stop_sync()
 
         # 태스크 취소
-        if _bot_task and not _bot_task.done():
-            _bot_task.cancel()
+        if _manager_task and not _manager_task.done():
+            _manager_task.cancel()
             try:
-                await _bot_task
+                await _manager_task
             except asyncio.CancelledError:
                 pass
 
-        trading_state["bot_running"] = False
-        trading_state["status"] = "중지"
+        manager_running = False
 
         return {"success": True, "message": "자동매매가 중지되었습니다"}
     except Exception as e:
@@ -338,15 +538,15 @@ async def get_trade_logs():
     try:
         import pandas as pd
         LOG_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "trade_log.csv")
-        
+
         if not os.path.isfile(LOG_FILE):
             return {"logs": [], "total": 0}
-        
+
         log_df = pd.read_csv(LOG_FILE)
-        
+
         if log_df.empty:
             return {"logs": [], "total": 0}
-        
+
         # 열 이름 확인
         date_col = '매수일자' if '매수일자' in log_df.columns else 'Date'
         time_col = '매수시간' if '매수시간' in log_df.columns else 'Time'
@@ -354,24 +554,43 @@ async def get_trade_logs():
         price_col = '매수가격' if '매수가격' in log_df.columns else 'Price'
         qty_col = '매수수량' if '매수수량' in log_df.columns else 'Qty'
         atr_col = 'ATR변동성' if 'ATR변동성' in log_df.columns else 'ATR'
-        
+
         logs = []
         for _, row in log_df.iterrows():
-            logs.append({
-                "date": row[date_col],
-                "time": row[time_col],
-                "symbol": row[symbol_col],
-                "price": int(row[price_col]),
-                "quantity": int(row[qty_col]),
-                "atr": float(row[atr_col]),
-                "total_amount": int(row[price_col]) * int(row[qty_col])
-            })
-        
+            try:
+                price_val = row[price_col]
+                qty_val = row[qty_col]
+
+                # 매도 기록인지 확인
+                if isinstance(price_val, str) and price_val.startswith("매도:"):
+                    logs.append({
+                        "date": row[date_col],
+                        "time": row[time_col],
+                        "symbol": row[symbol_col],
+                        "type": "sell",
+                        "price": price_val,
+                        "quantity": int(qty_val),
+                        "atr": str(row[atr_col])
+                    })
+                else:
+                    logs.append({
+                        "date": row[date_col],
+                        "time": row[time_col],
+                        "symbol": row[symbol_col],
+                        "type": "buy",
+                        "price": int(price_val),
+                        "quantity": int(qty_val),
+                        "atr": float(row[atr_col]),
+                        "total_amount": int(price_val) * int(qty_val)
+                    })
+            except (ValueError, TypeError):
+                continue
+
         return {
             "logs": logs[::-1],  # 최신순
             "total": len(logs)
         }
-        
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"로그 조회 실패: {str(e)}")
 
@@ -458,4 +677,3 @@ async def optimize_k_api(request: KOptimizationRequest):
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
-

@@ -1,5 +1,6 @@
 /**
  * 백엔드 API 클라이언트
+ * 멀티 종목 지원
  */
 import axios from 'axios';
 
@@ -30,6 +31,15 @@ export interface TradingConfig {
   take_profit_pct: number;  // 고정 % 익절 시 목표 수익률
 }
 
+// 멀티 종목 설정 아이템
+export interface StockConfigItem {
+  symbol: string;
+  name: string;
+  market: string;
+  enabled: boolean;
+}
+
+// 하위 호환용 단일 종목 설정
 export interface StockConfig {
   symbol: string;
   name: string;
@@ -37,7 +47,8 @@ export interface StockConfig {
 }
 
 export interface Config {
-  stock: StockConfig;
+  stock?: StockConfig;  // 하위 호환
+  stocks: StockConfigItem[];  // 멀티 종목
   trading: TradingConfig;
   last_updated?: string;
 }
@@ -46,12 +57,44 @@ export interface TradeLog {
   date: string;
   time: string;
   symbol: string;
-  price: number;
+  type?: 'buy' | 'sell';
+  price: number | string;
   quantity: number;
-  atr: number;
-  total_amount: number;
+  atr: number | string;
+  total_amount?: number;
 }
 
+// 개별 종목 매매 상태
+export interface StockTradingStatus {
+  stock_code: string;
+  stock_name: string;
+  status: string;
+  running: boolean;
+  current_price?: number;
+  target_price?: number;
+  open_price?: number;
+  range_14min?: number;
+  atr?: number;
+  atr_pct?: number;
+  risk_level?: string;
+  buy_qty?: number;
+  bought?: boolean;
+  buy_price?: number;
+  sold?: boolean;
+  sell_price?: number;
+  profit_loss?: number;
+  profit_loss_pct?: number;
+}
+
+// 전체 매매 상태 (멀티 종목)
+export interface MultiTradingStatus {
+  bot_running: boolean;
+  running_count: number;
+  total_count: number;
+  stocks: { [code: string]: StockTradingStatus };
+}
+
+// 하위 호환용 단일 종목 상태
 export interface TradingStatus {
   status: string;
   bot_running: boolean;
@@ -112,12 +155,41 @@ export interface KOptimizationResult {
   total_profit_loss: number;
 }
 
+// 보유 주식 정보
+export interface StockHolding {
+  code: string;
+  name: string;
+  qty: number;
+  avg_price: number;
+  current_price: number;
+  profit_loss: number;
+  profit_loss_pct: number;
+}
+
+// 계좌 잔고 정보
+export interface AccountBalance {
+  success: boolean;
+  balance: number;  // 예수금
+  holdings: StockHolding[];  // 보유 주식
+  total_stock_value: number;  // 주식 평가금액
+  total_assets: number;  // 총 자산
+  total_profit_loss: number;  // 총 평가손익
+}
+
 // API 함수들
 export const api = {
   // 인증
   auth: {
     getToken: async () => {
       const response = await apiClient.post('/api/auth/token');
+      return response.data;
+    },
+  },
+
+  // 계좌
+  account: {
+    getBalance: async (): Promise<AccountBalance> => {
+      const response = await apiClient.get('/api/account/balance');
       return response.data;
     },
   },
@@ -140,7 +212,11 @@ export const api = {
       const response = await apiClient.get('/api/config');
       return response.data;
     },
-    update: async (config: Partial<{stock: StockConfig; trading: TradingConfig}>): Promise<Config> => {
+    update: async (config: Partial<{
+      stock?: StockConfig;
+      stocks?: StockConfigItem[];
+      trading?: TradingConfig
+    }>): Promise<Config> => {
       const response = await apiClient.put('/api/config', config);
       return response.data.config;
     },
@@ -148,12 +224,33 @@ export const api = {
       const response = await apiClient.post('/api/config/reset');
       return response.data.config;
     },
+    // 종목 추가
+    addStock: async (stock: StockConfigItem): Promise<{ success: boolean; stocks: StockConfigItem[] }> => {
+      const response = await apiClient.post('/api/config/stocks/add', stock);
+      return response.data;
+    },
+    // 종목 삭제
+    removeStock: async (symbol: string): Promise<{ success: boolean; stocks: StockConfigItem[] }> => {
+      const response = await apiClient.delete(`/api/config/stocks/${symbol}`);
+      return response.data;
+    },
+    // 종목 활성화/비활성화
+    toggleStock: async (symbol: string, enabled: boolean): Promise<{ success: boolean; stocks: StockConfigItem[] }> => {
+      const response = await apiClient.patch(`/api/config/stocks/${symbol}/toggle`, null, {
+        params: { enabled }
+      });
+      return response.data;
+    },
   },
 
   // 매매
   trading: {
-    getStatus: async (): Promise<TradingStatus> => {
+    getStatus: async (): Promise<MultiTradingStatus> => {
       const response = await apiClient.get('/api/trading/status');
+      return response.data;
+    },
+    getStockStatus: async (stockCode: string): Promise<StockTradingStatus> => {
+      const response = await apiClient.get(`/api/trading/status/${stockCode}`);
       return response.data;
     },
     start: async () => {
@@ -212,4 +309,3 @@ export const api = {
 };
 
 export default api;
-

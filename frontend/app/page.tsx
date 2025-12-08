@@ -5,10 +5,116 @@ import useSWR from 'swr';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { SettingsModal } from '@/components/settings-modal';
-import { api, Config, TradeLog, TradingStatus } from '@/lib/api';
+import { api, Config, TradeLog, MultiTradingStatus, StockTradingStatus, AccountBalance } from '@/lib/api';
 import { formatCurrency, formatNumber } from '@/lib/utils';
-import { Settings, Play, Square, RefreshCw, TrendingUp, BarChart3, Trash2 } from 'lucide-react';
+import { Settings, Play, Square, RefreshCw, TrendingUp, BarChart3, Trash2, Circle, Wallet, AlertCircle } from 'lucide-react';
 import { BacktestModal } from '@/components/backtest-modal';
+
+// 개별 종목 상태 카드 컴포넌트
+function StockStatusCard({ status }: { status: StockTradingStatus }) {
+  const getStatusColor = () => {
+    if (status.sold) return 'border-green-500 bg-green-50 dark:bg-green-950/20';
+    if (status.bought) return 'border-blue-500 bg-blue-50 dark:bg-blue-950/20';
+    return 'border-gray-200';
+  };
+
+  const getStatusBadge = () => {
+    if (status.sold) return { text: '매도 완료', color: 'bg-green-500' };
+    if (status.bought) return { text: '보유 중', color: 'bg-blue-500' };
+    if (status.running) return { text: '감시 중', color: 'bg-yellow-500' };
+    return { text: '대기', color: 'bg-gray-400' };
+  };
+
+  const badge = getStatusBadge();
+
+  return (
+    <div className={`p-4 rounded-lg border-2 ${getStatusColor()}`}>
+      {/* 헤더 */}
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-3">
+          <div>
+            <p className="font-bold text-lg">{status.stock_name}</p>
+            <p className="text-sm text-muted-foreground">{status.stock_code}</p>
+          </div>
+          <span className={`px-2 py-0.5 text-xs text-white rounded-full ${badge.color}`}>
+            {badge.text}
+          </span>
+        </div>
+        <div className="text-right">
+          <p className="text-sm text-muted-foreground">{status.status}</p>
+        </div>
+      </div>
+
+      {/* 가격 정보 */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+        <div className="p-2 rounded bg-muted/50">
+          <p className="text-xs text-muted-foreground">현재가</p>
+          <p className="font-semibold">{status.current_price ? formatCurrency(status.current_price) : '-'}</p>
+        </div>
+        <div className="p-2 rounded bg-muted/50">
+          <p className="text-xs text-muted-foreground">목표 매수가</p>
+          <p className="font-semibold text-red-600">{status.target_price ? formatCurrency(status.target_price) : '-'}</p>
+        </div>
+        <div className="p-2 rounded bg-muted/50">
+          <p className="text-xs text-muted-foreground">14분 변동폭</p>
+          <p className="font-semibold">{status.range_14min ? formatCurrency(status.range_14min) : '-'}</p>
+        </div>
+        <div className="p-2 rounded bg-muted/50">
+          <p className="text-xs text-muted-foreground">ATR / 리스크</p>
+          <p className="font-semibold">
+            {status.atr_pct ? `${status.atr_pct.toFixed(2)}%` : '-'} / {status.risk_level || '-'}
+          </p>
+        </div>
+      </div>
+
+      {/* 매수 정보 */}
+      {status.bought && (
+        <div className="mt-3 p-3 rounded bg-blue-100 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800">
+          <div className="flex justify-between items-center">
+            <div>
+              <p className="text-sm font-medium">매수 완료</p>
+              <p className="text-xs text-muted-foreground">
+                {status.buy_qty}주 @ {formatCurrency(status.buy_price || 0)}
+              </p>
+            </div>
+            {status.profit_loss !== undefined && (
+              <div className="text-right">
+                <p className={`font-bold ${status.profit_loss >= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                  {status.profit_loss >= 0 ? '+' : ''}{formatCurrency(status.profit_loss)}
+                </p>
+                <p className={`text-xs ${status.profit_loss_pct && status.profit_loss_pct >= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                  ({status.profit_loss_pct?.toFixed(2)}%)
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 매도 완료 정보 */}
+      {status.sold && (
+        <div className="mt-3 p-3 rounded bg-green-100 dark:bg-green-900/30 border border-green-200 dark:border-green-800">
+          <div className="flex justify-between items-center">
+            <div>
+              <p className="text-sm font-medium text-green-700 dark:text-green-400">매도 완료</p>
+              <p className="text-xs text-muted-foreground">
+                매도가: {formatCurrency(status.sell_price || 0)}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className={`font-bold ${(status.profit_loss || 0) >= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                {(status.profit_loss || 0) >= 0 ? '+' : ''}{formatCurrency(status.profit_loss || 0)}
+              </p>
+              <p className={`text-xs ${(status.profit_loss_pct || 0) >= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                ({(status.profit_loss_pct || 0).toFixed(2)}%)
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -17,18 +123,33 @@ export default function Home() {
   
   // SWR을 사용한 데이터 페칭
   const { data: configData, mutate: mutateConfig } = useSWR('/api/config', api.config.get);
-  const { data: tradingStatus, mutate: mutateStatus } = useSWR(
+  const { data: tradingStatus, mutate: mutateStatus } = useSWR<MultiTradingStatus>(
     '/api/trading/status',
     api.trading.getStatus,
     { refreshInterval: 2000 } // 2초마다 갱신
   );
+
+  // 백테스트용 선택된 종목
+  const [selectedStock, setSelectedStock] = useState<{ symbol: string; name: string } | null>(null);
   const { data: logsData, mutate: mutateLogs } = useSWR('/api/trading/logs', api.trading.getLogs);
+
+  // 계좌 잔고 조회
+  const { data: accountData, error: accountError, mutate: mutateAccount } = useSWR<AccountBalance>(
+    '/api/account/balance',
+    api.account.getBalance,
+    { refreshInterval: 30000 } // 30초마다 갱신
+  );
 
   useEffect(() => {
     if (configData) {
       setConfig(configData);
+      // 첫 번째 활성화된 종목을 백테스트 기본 종목으로 설정
+      const enabledStock = configData.stocks?.find(s => s.enabled);
+      if (enabledStock && !selectedStock) {
+        setSelectedStock({ symbol: enabledStock.symbol, name: enabledStock.name });
+      }
     }
-  }, [configData]);
+  }, [configData, selectedStock]);
 
   const handleStartTrading = async () => {
     try {
@@ -73,6 +194,81 @@ export default function Home() {
           </div>
         </div>
 
+        {/* 계좌 잔고 카드 */}
+        <Card className="mb-6 border-2 border-yellow-500/30 bg-gradient-to-r from-yellow-50/50 to-orange-50/50 dark:from-yellow-950/20 dark:to-orange-950/20">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between">
+              <CardTitle className="flex items-center gap-2">
+                <Wallet className="h-5 w-5 text-yellow-600" />
+                계좌 잔고
+              </CardTitle>
+              <Button variant="ghost" size="sm" onClick={() => mutateAccount()}>
+                <RefreshCw className="h-4 w-4" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {accountError ? (
+              <div className="flex items-center gap-2 text-orange-600 dark:text-orange-400">
+                <AlertCircle className="h-4 w-4" />
+                <span className="text-sm">잔고 조회 실패 - API 인증을 확인하세요</span>
+              </div>
+            ) : !accountData ? (
+              <p className="text-muted-foreground">로딩 중...</p>
+            ) : (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="p-3 rounded-lg bg-white/50 dark:bg-black/20 border">
+                  <p className="text-xs text-muted-foreground mb-1">예수금</p>
+                  <p className="text-xl font-bold text-yellow-600 dark:text-yellow-400">
+                    {formatCurrency(accountData.balance)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white/50 dark:bg-black/20 border">
+                  <p className="text-xs text-muted-foreground mb-1">주식 평가</p>
+                  <p className="text-xl font-bold text-blue-600 dark:text-blue-400">
+                    {formatCurrency(accountData.total_stock_value)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white/50 dark:bg-black/20 border">
+                  <p className="text-xs text-muted-foreground mb-1">총 자산</p>
+                  <p className="text-xl font-bold">
+                    {formatCurrency(accountData.total_assets)}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white/50 dark:bg-black/20 border">
+                  <p className="text-xs text-muted-foreground mb-1">평가 손익</p>
+                  <p className={`text-xl font-bold ${accountData.total_profit_loss >= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                    {accountData.total_profit_loss >= 0 ? '+' : ''}{formatCurrency(accountData.total_profit_loss)}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* 보유 주식 목록 */}
+            {accountData && accountData.holdings && accountData.holdings.length > 0 && (
+              <div className="mt-4 pt-4 border-t">
+                <p className="text-xs text-muted-foreground mb-2">보유 주식</p>
+                <div className="space-y-2">
+                  {accountData.holdings.map((holding) => (
+                    <div key={holding.code} className="flex items-center justify-between p-2 rounded bg-white/30 dark:bg-black/10">
+                      <div>
+                        <p className="font-medium text-sm">{holding.name}</p>
+                        <p className="text-xs text-muted-foreground">{holding.code} · {holding.qty}주</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-sm font-medium">{formatCurrency(holding.current_price * holding.qty)}</p>
+                        <p className={`text-xs ${holding.profit_loss >= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                          {holding.profit_loss >= 0 ? '+' : ''}{formatCurrency(holding.profit_loss)} ({holding.profit_loss_pct.toFixed(2)}%)
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
         {/* 현재 설정 카드 */}
         {config && (
           <Card className="mb-6 border-2 border-primary/20">
@@ -83,13 +279,16 @@ export default function Home() {
                     <TrendingUp className="h-5 w-5" />
                     현재 설정
                   </CardTitle>
-                  <CardDescription>선택된 종목 및 매매 설정</CardDescription>
+                  <CardDescription>
+                    {config.stocks?.length || 0}개 종목 · 활성 {config.stocks?.filter(s => s.enabled).length || 0}개
+                  </CardDescription>
                 </div>
                 <div className="flex gap-2">
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => setBacktestOpen(true)}
+                    disabled={!selectedStock}
                   >
                     <BarChart3 className="h-4 w-4 mr-2" />
                     백테스트
@@ -106,18 +305,47 @@ export default function Home() {
               </div>
             </CardHeader>
             <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-4 rounded-lg bg-primary/5 border">
-                  <p className="text-xs text-muted-foreground mb-1">선택 종목</p>
-                  <p className="text-xl font-bold">{config.stock.name}</p>
-                  <p className="text-sm text-muted-foreground mt-1">
-                    {config.stock.symbol} · {config.stock.market}
-                  </p>
+              {/* 종목 리스트 */}
+              <div className="mb-4">
+                <p className="text-xs text-muted-foreground mb-2">등록 종목</p>
+                <div className="flex flex-wrap gap-2">
+                  {config.stocks?.map((stock) => {
+                    const enabledCount = config.stocks?.filter(s => s.enabled).length || 1;
+                    const capitalPerStock = Math.floor(config.trading.total_capital / enabledCount);
+                    return (
+                      <div
+                        key={stock.symbol}
+                        className={`px-3 py-2 rounded-lg border cursor-pointer transition-all ${
+                          stock.enabled
+                            ? 'bg-primary/5 border-primary/30 hover:border-primary/50'
+                            : 'bg-muted/50 opacity-60'
+                        } ${selectedStock?.symbol === stock.symbol ? 'ring-2 ring-primary' : ''}`}
+                        onClick={() => stock.enabled && setSelectedStock({ symbol: stock.symbol, name: stock.name })}
+                      >
+                        <div className="flex items-center gap-2">
+                          <Circle className={`h-2 w-2 ${stock.enabled ? 'fill-green-500 text-green-500' : 'fill-gray-400 text-gray-400'}`} />
+                          <span className={`font-medium ${!stock.enabled ? 'line-through' : ''}`}>
+                            {stock.name}
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {stock.symbol} · {stock.enabled ? formatCurrency(capitalPerStock) : '비활성'}
+                        </p>
+                      </div>
+                    );
+                  })}
                 </div>
+              </div>
+
+              {/* 매매 설정 요약 */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="p-4 rounded-lg bg-green-50 dark:bg-green-950/20 border">
                   <p className="text-xs text-muted-foreground mb-1">총 투자금</p>
                   <p className="text-xl font-bold text-green-600 dark:text-green-400">
                     {formatCurrency(config.trading.total_capital)}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    종목당 {formatCurrency(Math.floor(config.trading.total_capital / (config.stocks?.filter(s => s.enabled).length || 1)))}
                   </p>
                 </div>
                 <div className="p-4 rounded-lg bg-blue-50 dark:bg-blue-950/20 border">
@@ -129,6 +357,17 @@ export default function Home() {
                     {config.trading.test_mode ? '🛠 테스트' : '🚀 실전'}
                   </p>
                 </div>
+                <div className="p-4 rounded-lg bg-purple-50 dark:bg-purple-950/20 border">
+                  <p className="text-xs text-muted-foreground mb-1">익절 설정</p>
+                  <p className="text-xl font-bold text-purple-600 dark:text-purple-400">
+                    {config.trading.take_profit_type === 'range'
+                      ? `변동폭 x${config.trading.take_profit_multiplier}`
+                      : `+${config.trading.take_profit_pct}%`}
+                  </p>
+                  <p className="text-sm text-muted-foreground mt-1">
+                    {config.trading.take_profit_type === 'range' ? '변동폭 비례' : '고정 비율'}
+                  </p>
+                </div>
               </div>
             </CardContent>
           </Card>
@@ -137,20 +376,14 @@ export default function Home() {
         {/* 매매 컨트롤 */}
         <Card className="mb-6">
           <CardHeader>
-            <CardTitle>매매 상태</CardTitle>
-            <CardDescription>자동매매 시작/중지</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="flex justify-between items-center mb-4">
+            <div className="flex items-center justify-between">
               <div>
-                <p className="text-2xl font-bold">
-                  {tradingStatus?.status || '대기'}
-                </p>
-                {tradingStatus?.current_price && (
-                  <p className="text-sm text-muted-foreground">
-                    현재가: {formatCurrency(tradingStatus.current_price)}
-                  </p>
-                )}
+                <CardTitle>매매 상태</CardTitle>
+                <CardDescription>
+                  {isRunning
+                    ? `${tradingStatus?.running_count || 0}/${tradingStatus?.total_count || 0}개 종목 실행 중`
+                    : '자동매매 대기 중'}
+                </CardDescription>
               </div>
               <div className="flex gap-2">
                 <Button
@@ -172,73 +405,19 @@ export default function Home() {
                 </Button>
               </div>
             </div>
-
-            {/* 상세 매매 정보 */}
-            {isRunning && (
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-4 border-t">
-                <div className="p-3 rounded-lg bg-yellow-50 dark:bg-yellow-950/20 border">
-                  <p className="text-xs text-muted-foreground mb-1">시가</p>
-                  <p className="text-lg font-semibold">
-                    {tradingStatus?.open_price ? formatCurrency(tradingStatus.open_price) : '-'}
-                  </p>
-                </div>
-                <div className="p-3 rounded-lg bg-purple-50 dark:bg-purple-950/20 border">
-                  <p className="text-xs text-muted-foreground mb-1">14분 변동폭</p>
-                  <p className="text-lg font-semibold">
-                    {tradingStatus?.range_14min ? formatCurrency(tradingStatus.range_14min) : '-'}
-                  </p>
-                </div>
-                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/20 border">
-                  <p className="text-xs text-muted-foreground mb-1">목표 매수가</p>
-                  <p className="text-lg font-bold text-red-600 dark:text-red-400">
-                    {tradingStatus?.target_price ? formatCurrency(tradingStatus.target_price) : '-'}
-                  </p>
-                </div>
-                <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/20 border">
-                  <p className="text-xs text-muted-foreground mb-1">현재가</p>
-                  <p className="text-lg font-bold text-blue-600 dark:text-blue-400">
-                    {tradingStatus?.current_price ? formatCurrency(tradingStatus.current_price) : '-'}
-                  </p>
-                </div>
+          </CardHeader>
+          <CardContent>
+            {/* 멀티 종목 상태 */}
+            {isRunning && tradingStatus?.stocks && Object.keys(tradingStatus.stocks).length > 0 ? (
+              <div className="space-y-4">
+                {Object.entries(tradingStatus.stocks).map(([code, status]) => (
+                  <StockStatusCard key={code} status={status} />
+                ))}
               </div>
-            )}
-
-            {/* ATR 리스크 정보 */}
-            {isRunning && tradingStatus?.risk_level && (
-              <div className="mt-4 p-4 rounded-lg bg-muted/50 border">
-                <p className="text-sm font-medium mb-2">ATR 리스크 분석</p>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                  <div>
-                    <span className="text-muted-foreground">ATR:</span>{' '}
-                    <span className="font-medium">
-                      {tradingStatus.atr ? formatNumber(tradingStatus.atr) : '-'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">ATR%:</span>{' '}
-                    <span className="font-medium">
-                      {tradingStatus.atr_pct ? `${tradingStatus.atr_pct.toFixed(2)}%` : '-'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">리스크:</span>{' '}
-                    <span className="font-medium">{tradingStatus.risk_level}</span>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">매수 예정:</span>{' '}
-                    <span className="font-bold">{tradingStatus.buy_qty || 0}주</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 매수 완료 표시 */}
-            {tradingStatus?.bought && (
-              <div className="mt-4 p-4 rounded-lg bg-green-100 dark:bg-green-950/30 border border-green-300 dark:border-green-800">
-                <p className="text-green-700 dark:text-green-400 font-bold text-center">
-                  매수 완료! {tradingStatus.buy_qty}주 @ {formatCurrency(tradingStatus.current_price || 0)}
-                </p>
-              </div>
+            ) : (
+              <p className="text-center text-muted-foreground py-8">
+                {isRunning ? '종목 상태 로딩 중...' : '매매 시작 버튼을 눌러주세요'}
+              </p>
             )}
           </CardContent>
         </Card>
@@ -329,12 +508,12 @@ export default function Home() {
         />
 
         {/* 백테스트 모달 */}
-        {config && (
+        {selectedStock && (
           <BacktestModal
             open={backtestOpen}
             onOpenChange={setBacktestOpen}
-            symbol={config.stock.symbol}
-            symbolName={config.stock.name}
+            symbol={selectedStock.symbol}
+            symbolName={selectedStock.name}
           />
         )}
       </div>

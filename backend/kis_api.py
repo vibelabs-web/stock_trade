@@ -290,8 +290,19 @@ def get_balance(token):
     if res.status_code == 200:
         data = res.json()
         if data['rt_cd'] == '0':
-            # dnca_tot_amt: Deposit
-            return int(data['output2'][0]['dnca_tot_amt'])
+            output2 = data['output2'][0]
+            # 디버그: 잔고 관련 필드 확인
+            print(f"[DEBUG] get_balance output2 fields:")
+            print(f"  - dnca_tot_amt (예탁금총액): {output2.get('dnca_tot_amt')}")
+            print(f"  - nrcvb_buy_amt (미수없는매수가능): {output2.get('nrcvb_buy_amt')}")
+            print(f"  - prvs_rcdl_excc_amt (가수도정산금액): {output2.get('prvs_rcdl_excc_amt')}")
+            print(f"  - scts_evlu_amt (유가평가금액): {output2.get('scts_evlu_amt')}")
+            print(f"  - tot_evlu_amt (총평가금액): {output2.get('tot_evlu_amt')}")
+
+            # 실제 주문 가능 금액 반환
+            # 모의투자에서는 nrcvb_buy_amt가 None이므로 prvs_rcdl_excc_amt(가수도정산금액) 사용
+            available = output2.get('prvs_rcdl_excc_amt') or output2.get('nrcvb_buy_amt') or output2.get('dnca_tot_amt', 0)
+            return int(available)
         else:
             print(f"Error fetching balance: {data['msg1']}")
             return 0
