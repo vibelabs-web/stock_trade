@@ -18,7 +18,11 @@ DEFAULT_CONFIG = {
     "trading": {
         "total_capital": 3000000,
         "k_value": 0.5,
-        "test_mode": False
+        "test_mode": False,
+        # 익절 설정
+        "take_profit_type": "range",  # "range" (변동폭 비례) 또는 "fixed" (고정 %)
+        "take_profit_multiplier": 1.0,  # 변동폭 비례 시 승수 (M)
+        "take_profit_pct": 3.0  # 고정 % 익절 시 목표 수익률
     },
     "last_updated": ""
 }
@@ -69,13 +73,23 @@ def update_stock_config(config, symbol, name, market):
     config["stock"]["market"] = market
     return config
 
-def update_trading_config(config, total_capital, k_value, test_mode):
+def update_trading_config(config, total_capital, k_value, test_mode,
+                          take_profit_type=None, take_profit_multiplier=None, take_profit_pct=None):
     """매매 설정을 업데이트합니다."""
     if "trading" not in config:
         config["trading"] = {}
     config["trading"]["total_capital"] = total_capital
     config["trading"]["k_value"] = k_value
     config["trading"]["test_mode"] = test_mode
+
+    # 익절 설정 업데이트 (값이 제공된 경우에만)
+    if take_profit_type is not None:
+        config["trading"]["take_profit_type"] = take_profit_type
+    if take_profit_multiplier is not None:
+        config["trading"]["take_profit_multiplier"] = take_profit_multiplier
+    if take_profit_pct is not None:
+        config["trading"]["take_profit_pct"] = take_profit_pct
+
     return config
 
 def reset_config():

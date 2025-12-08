@@ -230,7 +230,10 @@ def get_minute_ohlcv(code, token, time="093000"):
     if res.status_code == 200:
         data = res.json()
         if data['rt_cd'] == '0':
-            items = data['output2'] # output2 contains the candle list
+            items = data.get('output2', [])  # output2 contains the candle list
+            if not items:
+                print(f"[DEBUG] get_minute_ohlcv: output2 is empty")
+                return None
             df = pd.DataFrame(items)
             
             # Columns: stck_bsop_date(Date), stck_cntg_hour(Time), stck_prpr(Close), stck_oprc(Open), stck_hgpr(High), stck_lwpr(Low)
@@ -264,10 +267,10 @@ def get_balance(token):
     """
     path = "uapi/domestic-stock/v1/trading/inquire-balance"
     url = f"{URL_BASE}/{path}"
-    
+
     headers = kis_auth.get_auth_headers(token)
     headers["tr_id"] = "VTTC8434R" # Mock trading inquiry
-    
+
     params = {
         "CANO": CANO,
         "ACNT_PRDT_CD": ACNT_PRDT_CD,
@@ -281,9 +284,9 @@ def get_balance(token):
         "CTX_AREA_FK100": "",
         "CTX_AREA_NK100": ""
     }
-    
+
     res = requests.get(url, headers=headers, params=params)
-    
+
     if res.status_code == 200:
         data = res.json()
         if data['rt_cd'] == '0':
@@ -296,16 +299,93 @@ def get_balance(token):
         print(f"Request failed: {res.status_code}")
         return 0
 
+
+def get_stock_holdings(token, target_code=None):
+    """
+    보유 주식 목록을 조회합니다.
+
+    Args:
+        token: 인증 토큰
+        target_code: 특정 종목코드만 조회할 경우 (선택)
+
+    Returns:
+        list: 보유 종목 리스트 [{'code': ..., 'name': ..., 'qty': ..., 'avg_price': ..., 'current_price': ...}, ...]
+        특정 종목 조회 시: dict or None
+    """
+    path = "uapi/domestic-stock/v1/trading/inquire-balance"
+    url = f"{URL_BASE}/{path}"
+
+    headers = kis_auth.get_auth_headers(token)
+    headers["tr_id"] = "VTTC8434R"  # 모의투자 잔고 조회
+
+    params = {
+        "CANO": CANO,
+        "ACNT_PRDT_CD": ACNT_PRDT_CD,
+        "AFHR_FLPR_YN": "N",
+        "OFL_YN": "",
+        "INQR_DVSN": "02",
+        "UNPR_DVSN": "01",
+        "FUND_STTL_ICLD_YN": "N",
+        "FNCG_AMT_AUTO_RDPT_YN": "N",
+        "PRCS_DVSN": "00",
+        "CTX_AREA_FK100": "",
+        "CTX_AREA_NK100": ""
+    }
+
+    res = requests.get(url, headers=headers, params=params)
+
+    if res.status_code == 200:
+        data = res.json()
+        print(f"[DEBUG] get_stock_holdings response: rt_cd={data.get('rt_cd')}, msg1={data.get('msg1')}")
+        print(f"[DEBUG] output1 count: {len(data.get('output1', []))}")
+
+        if data['rt_cd'] == '0':
+            holdings = []
+            for item in data.get('output1', []):
+                # hldg_qty: 보유수량, prdt_name: 종목명, pdno: 종목코드
+                qty = int(item.get('hldg_qty', 0))
+                print(f"[DEBUG] Item: code={item.get('pdno')}, name={item.get('prdt_name')}, qty={qty}")
+                if qty > 0:
+                    holding = {
+                        'code': item.get('pdno', ''),
+                        'name': item.get('prdt_name', ''),
+                        'qty': qty,
+                        'avg_price': int(float(item.get('pchs_avg_pric', 0))),  # 매입평균가 (float 처리)
+                        'current_price': int(item.get('prpr', 0)),  # 현재가
+                        'profit_loss': int(item.get('evlu_pfls_amt', 0)),  # 평가손익
+                        'profit_loss_pct': float(item.get('evlu_pfls_rt', 0))  # 수익률
+                    }
+                    holdings.append(holding)
+
+            print(f"[DEBUG] Total holdings found: {len(holdings)}")
+
+            # 특정 종목만 조회
+            if target_code:
+                for h in holdings:
+                    if h['code'] == target_code:
+                        print(f"[DEBUG] Found target: {h}")
+                        return h
+                print(f"[DEBUG] Target {target_code} not found in holdings")
+                return None
+
+            return holdings
+        else:
+            print(f"Error fetching holdings: {data['msg1']}")
+            return [] if not target_code else None
+    else:
+        print(f"Request failed: {res.status_code}")
+        return [] if not target_code else None
+
 def buy_market_order(code, quantity, token):
     """
     Places a market buy order.
     """
     path = "uapi/domestic-stock/v1/trading/order-cash"
     url = f"{URL_BASE}/{path}"
-    
+
     headers = kis_auth.get_auth_headers(token)
     headers["tr_id"] = "VTTC0802U" # Mock Trading Cash Buy
-    
+
     data = {
         "CANO": CANO,
         "ACNT_PRDT_CD": ACNT_PRDT_CD,
@@ -314,11 +394,14 @@ def buy_market_order(code, quantity, token):
         "ORD_QTY": str(quantity),
         "ORD_UNPR": "0",
     }
-    
+
+    print(f"[DEBUG] buy_market_order: code={code}, qty={quantity}")
     res = requests.post(url, headers=headers, data=json.dumps(data))
-    
+    print(f"[DEBUG] buy_market_order response: status={res.status_code}")
+
     if res.status_code == 200:
         d = res.json()
+        print(f"[DEBUG] buy_market_order result: rt_cd={d.get('rt_cd')}, msg1={d.get('msg1')}, output={d.get('output')}")
         if d['rt_cd'] == '0':
             return d
         else:

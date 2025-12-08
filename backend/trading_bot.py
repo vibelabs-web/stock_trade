@@ -9,6 +9,15 @@ from datetime import datetime, time as dtime
 from typing import Optional, Callable
 import random
 
+# 한국 시간대 설정
+try:
+    from zoneinfo import ZoneInfo
+    KST = ZoneInfo("Asia/Seoul")
+except ImportError:
+    # Python 3.8 이하 호환
+    import pytz
+    KST = pytz.timezone("Asia/Seoul")
+
 import kis_auth
 import kis_api
 import logic
@@ -33,6 +42,11 @@ class TradingBot:
         self.risk_level: Optional[str] = None
         self.buy_qty: int = 0
         self.bought: bool = False
+        self.buy_price: Optional[int] = None
+        self.sold: bool = False
+        self.sell_price: Optional[int] = None
+        self.profit_loss: Optional[int] = None
+        self.profit_loss_pct: Optional[float] = None
 
         # 설정
         self.config = None
@@ -58,14 +72,19 @@ class TradingBot:
                 "risk_level": self.risk_level,
                 "buy_qty": self.buy_qty,
                 "bought": self.bought,
+                "buy_price": self.buy_price,
+                "sold": self.sold,
+                "sell_price": self.sell_price,
+                "profit_loss": self.profit_loss,
+                "profit_loss_pct": self.profit_loss_pct,
                 **kwargs
             })
 
     def get_current_time(self) -> datetime:
-        """현재 시간 (테스트 모드에서는 가상 시간)"""
+        """현재 시간 (테스트 모드에서는 가상 시간, 그 외에는 한국 시간)"""
         if self.test_mode and self.test_time:
             return self.test_time
-        return datetime.now()
+        return datetime.now(KST)
 
     def advance_test_time(self, minutes: int = 1):
         """테스트 모드에서 시간 진행"""
@@ -164,15 +183,66 @@ class TradingBot:
                     self.update_status("❌ 인증 실패")
                     return
 
+                # ===== 보유 주식 확인: 이미 보유 중이면 매도 감시 모드로 =====
+                holding = kis_api.get_stock_holdings(self.token, target_code=code)
+                if holding and holding.get('qty', 0) > 0:
+                    self.update_status(f"📦 보유 중인 주식 발견! {holding['name']} {holding['qty']}주")
+                    await asyncio.sleep(1)
+
+                    # 장 시간 체크 (09:00 ~ 15:20) - 한국 시간 사용
+                    now = datetime.now(KST)
+                    market_open = now.replace(hour=9, minute=0, second=0, microsecond=0)
+                    market_close = now.replace(hour=15, minute=20, second=0, microsecond=0)
+
+                    if now < market_open or now > market_close:
+                        self.update_status(
+                            f"⏹ 장 시간 외입니다. (09:00 ~ 15:20)\n"
+                            f"현재 한국 시간: {now.strftime('%H:%M:%S')}\n"
+                            f"보유 중: {holding['name']} {holding['qty']}주 @ {holding['avg_price']:,}원\n"
+                            f"장 시간에 다시 시작해주세요."
+                        )
+                        return
+
+                    # 보유 정보로 상태 설정
+                    self.bought = True
+                    self.buy_qty = holding['qty']
+                    self.buy_price = holding['avg_price']
+                    self.current_price = holding['current_price']
+
+                    # ATR 조회 (매도 감시에 필요)
+                    self.atr = logic.get_daily_atr(code, self.token)
+                    if self.atr is None or self.atr == 0:
+                        self.atr = self.buy_price * 0.02  # 기본값 2%
+
+                    # 14분 변동폭 조회 (익절 계산에 필요)
+                    range_data = logic.get_14min_range(code, self.token)
+                    self.range_14min = range_data.get('range', 0)
+                    if self.range_14min == 0:
+                        self.range_14min = int(self.buy_price * 0.01)  # 기본값 1%
+
+                    self.update_status(
+                        f"📈 매도 감시 모드로 전환\n"
+                        f"보유: {self.buy_qty}주 @ {self.buy_price:,}원"
+                    )
+                    await asyncio.sleep(1)
+
+                    # 바로 매도 감시로 이동
+                    await self.monitor_sell(code, k_value)
+                    return
+
             # ===== Phase 1: 시작 시점부터 14분간 변동폭 측정 =====
             from datetime import timedelta
 
             now = self.get_current_time()
-            market_close = now.replace(hour=15, minute=20, second=0)
+            market_open = now.replace(hour=9, minute=0, second=0, microsecond=0)
+            market_close = now.replace(hour=15, minute=20, second=0, microsecond=0)
 
-            # 장 마감 후 시작 체크
-            if now > market_close:
-                self.update_status("⏹ 장 마감 후입니다. 내일 다시 시도해주세요.")
+            # 장 시간 체크 (09:00 ~ 15:20)
+            if now < market_open or now > market_close:
+                self.update_status(
+                    f"⏹ 장 시간 외입니다. (09:00 ~ 15:20)\n"
+                    f"현재 한국 시간: {now.strftime('%Y-%m-%d %H:%M:%S')}"
+                )
                 return
 
             # 시작 시점 기록 및 14분 후 종료 시점 계산
@@ -310,17 +380,21 @@ class TradingBot:
 
                     if success:
                         self.bought = True
+                        self.buy_price = self.current_price
                         self.update_status(
-                            f"✅ 매수 완료! {self.buy_qty}주 @ {self.current_price:,}원",
+                            f"✅ 매수 완료! {self.buy_qty}주 @ {self.current_price:,}원\n"
+                            f"ATR: {self.atr_pct:.2f}% | {self.risk_level}",
                             bought=True
                         )
 
                         # 로그 기록
                         self.write_trade_log(code, self.current_price, self.buy_qty, self.atr)
+
+                        # Phase 4로 이동 (매도 감시)
+                        break
                     else:
                         self.update_status("❌ 매수 실패")
-
-                    break
+                        break
 
                 # 상태 업데이트
                 diff = self.target_price - self.current_price
@@ -331,13 +405,17 @@ class TradingBot:
 
                 await asyncio.sleep(0.5 if self.test_mode else 2)
 
+            # ===== Phase 4: 매도 감시 (매수 완료 후) =====
+            if self.bought and self.running:
+                await self.monitor_sell(code, k_value)
+
         except Exception as e:
             self.update_status(f"❌ 오류 발생: {str(e)}")
 
         finally:
             self.running = False
             if not self.bought:
-                self.update_status("⏹ 매매 종료")
+                self.update_status("⏹ 매매 종료 (매수 없음)")
 
     async def execute_buy(self, code: str, qty: int, price: int) -> bool:
         """매수 실행"""
@@ -349,6 +427,138 @@ class TradingBot:
             # 실전 모드: 실제 주문
             result = kis_api.buy_market_order(code, qty, self.token)
             return result.get('rt_cd') == '0'
+
+    async def execute_sell(self, code: str, qty: int) -> bool:
+        """매도 실행"""
+        if self.test_mode:
+            await asyncio.sleep(0.5)
+            return True
+        else:
+            result = kis_api.sell_market_order(code, qty, self.token)
+            return result.get('rt_cd') == '0'
+
+    async def monitor_sell(self, code: str, k_value: float):
+        """
+        매도 감시 루프 (래리 윌리엄스 전략)
+
+        매도 조건:
+        1. 손절: ATR × 2 손실 발생 시
+        2. 익절: 설정에 따라
+           - range: 매수가 + (14분 변동폭 × M)
+           - fixed: 매수가 × (1 + 목표%)
+        3. 장 마감 전 청산 (15:20 이후 강제 매도)
+        """
+        FORCE_SELL_HOUR = 15
+        FORCE_SELL_MINUTE = 20
+
+        # 손절가 계산: 매수가 - (ATR × 2)
+        stop_loss_amount = int(self.atr * 2)
+        stop_loss_price = self.buy_price - stop_loss_amount
+
+        # 익절가 계산: 설정에 따라 다르게 계산
+        take_profit_type = self.config.get('trading', {}).get('take_profit_type', 'range')
+        take_profit_multiplier = self.config.get('trading', {}).get('take_profit_multiplier', 1.0)
+        take_profit_pct = self.config.get('trading', {}).get('take_profit_pct', 3.0)
+
+        if take_profit_type == 'fixed':
+            # 고정 % 방식: 매수가 × (1 + 목표%)
+            take_profit_amount = int(self.buy_price * (take_profit_pct / 100))
+            take_profit_price = self.buy_price + take_profit_amount
+            tp_desc = f"+{take_profit_pct}%"
+        else:
+            # 변동폭 비례 방식: 매수가 + (14분 변동폭 × M)
+            take_profit_amount = int(self.range_14min * take_profit_multiplier)
+            take_profit_price = self.buy_price + take_profit_amount
+            tp_desc = f"변동폭×{take_profit_multiplier}"
+
+        self.update_status(
+            f"📈 보유 중: {self.buy_qty}주 @ {self.buy_price:,}원\n"
+            f"손절가: {stop_loss_price:,}원 (ATR×2: -{stop_loss_amount:,}원)\n"
+            f"익절가: {take_profit_price:,}원 ({tp_desc}: +{take_profit_amount:,}원)\n"
+            f"청산: {FORCE_SELL_HOUR}:{FORCE_SELL_MINUTE:02d}"
+        )
+
+        while self.running and not self.sold:
+            now = self.get_current_time()
+
+            # 강제 청산 시간 체크 (15:20)
+            force_sell_time = now.replace(hour=FORCE_SELL_HOUR, minute=FORCE_SELL_MINUTE, second=0)
+
+            # 현재가 조회
+            if self.test_mode:
+                self.current_price = self.get_test_price()
+                self.advance_test_time(1)
+            else:
+                self.current_price = logic.get_current_price(code, self.token)
+
+            if self.current_price is None:
+                await asyncio.sleep(1)
+                continue
+
+            # 손익 계산
+            self.profit_loss = (self.current_price - self.buy_price) * self.buy_qty
+            self.profit_loss_pct = ((self.current_price - self.buy_price) / self.buy_price) * 100
+
+            # 매도 조건 체크
+            should_sell = False
+            sell_reason = ""
+
+            # 1. 손절: 현재가 <= 손절가 (ATR × 2 손실)
+            if self.current_price <= stop_loss_price:
+                should_sell = True
+                sell_reason = f"🛑 손절 (ATR×2: {self.current_price:,}원 <= {stop_loss_price:,}원)"
+
+            # 2. 익절: 현재가 >= 익절가
+            elif self.current_price >= take_profit_price:
+                should_sell = True
+                sell_reason = f"🎯 익절 ({self.current_price:,}원 >= {take_profit_price:,}원)"
+
+            # 3. 강제 청산 시간
+            elif now >= force_sell_time:
+                should_sell = True
+                sell_reason = f"⏰ 장 마감 전 청산 ({FORCE_SELL_HOUR}:{FORCE_SELL_MINUTE:02d})"
+
+            if should_sell:
+                self.update_status(f"💰 매도 실행 중... ({sell_reason})")
+
+                success = await self.execute_sell(code, self.buy_qty)
+
+                if success:
+                    self.sold = True
+                    self.sell_price = self.current_price
+
+                    # 최종 손익 계산
+                    self.profit_loss = (self.sell_price - self.buy_price) * self.buy_qty
+                    self.profit_loss_pct = ((self.sell_price - self.buy_price) / self.buy_price) * 100
+
+                    result_emoji = "📈" if self.profit_loss >= 0 else "📉"
+                    self.update_status(
+                        f"{result_emoji} 매도 완료!\n"
+                        f"매수: {self.buy_price:,}원 → 매도: {self.sell_price:,}원\n"
+                        f"손익: {self.profit_loss:,}원 ({self.profit_loss_pct:+.2f}%)\n"
+                        f"사유: {sell_reason}",
+                        sold=True
+                    )
+
+                    # 매도 로그 기록
+                    self.write_sell_log(code, self.sell_price, self.buy_qty, sell_reason)
+                else:
+                    self.update_status("❌ 매도 실패")
+
+                break
+
+            # 상태 업데이트
+            pl_emoji = "📈" if self.profit_loss >= 0 else "📉"
+            remaining_to_close = (force_sell_time - now).total_seconds() / 60
+
+            self.update_status(
+                f"{pl_emoji} 보유 중: {self.buy_qty}주 @ {self.buy_price:,}원\n"
+                f"현재가: {self.current_price:,}원 | 손익: {self.profit_loss:,}원 ({self.profit_loss_pct:+.2f}%)\n"
+                f"손절: {stop_loss_price:,}원 | 익절: {take_profit_price:,}원\n"
+                f"청산까지: {remaining_to_close:.0f}분"
+            )
+
+            await asyncio.sleep(1 if self.test_mode else 3)
 
     def write_trade_log(self, code: str, price: int, qty: int, atr: float):
         """매매 로그 CSV 기록"""
@@ -373,6 +583,23 @@ class TradingBot:
                 price,
                 qty,
                 round(atr, 2)
+            ])
+
+    def write_sell_log(self, code: str, sell_price: int, qty: int, reason: str):
+        """매도 로그 CSV 기록"""
+        log_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "trade_log.csv")
+
+        now = self.get_current_time()
+
+        with open(log_file, 'a', newline='', encoding='utf-8') as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                now.strftime('%Y-%m-%d'),
+                now.strftime('%H:%M:%S'),
+                code,
+                f"매도:{sell_price}",
+                qty,
+                f"손익:{self.profit_loss}({self.profit_loss_pct:+.2f}%)"
             ])
 
     def stop(self):

@@ -24,6 +24,10 @@ export interface TradingConfig {
   total_capital: number;
   k_value: number;
   test_mode: boolean;
+  // 익절 설정
+  take_profit_type: 'range' | 'fixed';  // "range" (변동폭 비례) 또는 "fixed" (고정 %)
+  take_profit_multiplier: number;  // 변동폭 비례 시 승수 (M)
+  take_profit_pct: number;  // 고정 % 익절 시 목표 수익률
 }
 
 export interface StockConfig {

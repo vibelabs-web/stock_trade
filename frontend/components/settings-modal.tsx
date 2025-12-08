@@ -32,7 +32,12 @@ export function SettingsModal({
   const [kValue, setKValue] = useState(0.5);
   const [testMode, setTestMode] = useState(false);
   const [loading, setLoading] = useState(false);
-  
+
+  // 익절 설정
+  const [takeProfitType, setTakeProfitType] = useState<'range' | 'fixed'>('range');
+  const [takeProfitMultiplier, setTakeProfitMultiplier] = useState(1.0);
+  const [takeProfitPct, setTakeProfitPct] = useState(3.0);
+
   // 종목 검색 관련 상태
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<StockInfo[]>([]);
@@ -44,6 +49,9 @@ export function SettingsModal({
       setCapital(currentConfig.trading.total_capital);
       setKValue(currentConfig.trading.k_value);
       setTestMode(currentConfig.trading.test_mode);
+      setTakeProfitType(currentConfig.trading.take_profit_type || 'range');
+      setTakeProfitMultiplier(currentConfig.trading.take_profit_multiplier || 1.0);
+      setTakeProfitPct(currentConfig.trading.take_profit_pct || 3.0);
       setSelectedStock({
         code: currentConfig.stock.symbol,
         name: currentConfig.stock.name,
@@ -85,6 +93,9 @@ export function SettingsModal({
           total_capital: capital,
           k_value: kValue,
           test_mode: testMode,
+          take_profit_type: takeProfitType,
+          take_profit_multiplier: takeProfitMultiplier,
+          take_profit_pct: takeProfitPct,
         },
       });
       
@@ -111,6 +122,9 @@ export function SettingsModal({
       setCapital(resetConfig.trading.total_capital);
       setKValue(resetConfig.trading.k_value);
       setTestMode(resetConfig.trading.test_mode);
+      setTakeProfitType(resetConfig.trading.take_profit_type || 'range');
+      setTakeProfitMultiplier(resetConfig.trading.take_profit_multiplier || 1.0);
+      setTakeProfitPct(resetConfig.trading.take_profit_pct || 3.0);
       setSelectedStock({
         code: resetConfig.stock.symbol,
         name: resetConfig.stock.name,
@@ -271,6 +285,88 @@ export function SettingsModal({
                 실제 주문 없이 시뮬레이션만 실행
               </Label>
             </div>
+          </div>
+
+          <div className="border-t my-2" />
+
+          {/* 익절 설정 */}
+          <div className="space-y-3">
+            <Label className="text-sm font-semibold">🎯 익절 설정</Label>
+
+            {/* 익절 방식 선택 */}
+            <div className="grid grid-cols-4 items-center gap-4">
+              <Label className="text-right">익절 방식</Label>
+              <div className="col-span-3 flex gap-4">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="take-profit-type"
+                    value="range"
+                    checked={takeProfitType === 'range'}
+                    onChange={() => setTakeProfitType('range')}
+                    className="h-4 w-4"
+                  />
+                  <span className="text-sm">변동폭 비례</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="take-profit-type"
+                    value="fixed"
+                    checked={takeProfitType === 'fixed'}
+                    onChange={() => setTakeProfitType('fixed')}
+                    className="h-4 w-4"
+                  />
+                  <span className="text-sm">고정 %</span>
+                </label>
+              </div>
+            </div>
+
+            {/* 변동폭 비례 승수 (M) */}
+            {takeProfitType === 'range' && (
+              <div className="grid grid-cols-4 items-center gap-4">
+                <Label htmlFor="tp-multiplier" className="text-right">
+                  승수 (M)
+                </Label>
+                <div className="col-span-3">
+                  <Input
+                    id="tp-multiplier"
+                    type="number"
+                    value={takeProfitMultiplier}
+                    onChange={(e) => setTakeProfitMultiplier(Number(e.target.value))}
+                    min={0.5}
+                    max={5.0}
+                    step={0.5}
+                  />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    익절가 = 매수가 + (14분 변동폭 × {takeProfitMultiplier})
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* 고정 % 익절 */}
+            {takeProfitType === 'fixed' && (
+              <div className="grid grid-cols-4 items-center gap-4">
+                <Label htmlFor="tp-pct" className="text-right">
+                  목표 수익률
+                </Label>
+                <div className="col-span-3">
+                  <Input
+                    id="tp-pct"
+                    type="number"
+                    value={takeProfitPct}
+                    onChange={(e) => setTakeProfitPct(Number(e.target.value))}
+                    min={0.5}
+                    max={20.0}
+                    step={0.5}
+                  />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    익절가 = 매수가 × (1 + {takeProfitPct}%) = 매수가의 {(100 + takeProfitPct).toFixed(1)}%
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

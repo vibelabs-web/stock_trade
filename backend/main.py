@@ -51,6 +51,10 @@ class TradingConfig(BaseModel):
     total_capital: int
     k_value: float
     test_mode: bool
+    # 익절 설정
+    take_profit_type: Optional[str] = "range"  # "range" 또는 "fixed"
+    take_profit_multiplier: Optional[float] = 1.0  # 변동폭 비례 승수
+    take_profit_pct: Optional[float] = 3.0  # 고정 % 익절
 
 class StockConfig(BaseModel):
     symbol: str
@@ -249,7 +253,10 @@ async def update_config(config_update: ConfigUpdate):
                 config,
                 config_update.trading.total_capital,
                 config_update.trading.k_value,
-                config_update.trading.test_mode
+                config_update.trading.test_mode,
+                take_profit_type=config_update.trading.take_profit_type,
+                take_profit_multiplier=config_update.trading.take_profit_multiplier,
+                take_profit_pct=config_update.trading.take_profit_pct
             )
         
         if config_manager.save_config(config):
