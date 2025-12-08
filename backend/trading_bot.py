@@ -727,21 +727,20 @@ class MultiBotManager:
                 print("[MultiBotManager] 인증 실패")
                 return
 
-        # 종목당 자본금 계산
-        capital_per_stock = config_manager.get_capital_per_stock(config)
-
-        print(f"[MultiBotManager] {len(enabled_stocks)}개 종목 시작, 종목당 자본금: {capital_per_stock:,}원")
+        print(f"[MultiBotManager] {len(enabled_stocks)}개 종목 시작")
 
         # 각 종목별 봇 생성 및 시작
         for stock in enabled_stocks:
             code = stock['symbol']
             name = stock['name']
+            # 종목별 자본금 (개별 설정 or 균등 배분)
+            stock_capital = config_manager.get_stock_capital(config, code)
 
             # 봇 생성
             bot = TradingBot(
                 stock_code=code,
                 stock_name=name,
-                capital=capital_per_stock,
+                capital=stock_capital,
                 on_status_update=self._on_bot_status_update
             )
 
@@ -755,11 +754,205 @@ class MultiBotManager:
             task = asyncio.create_task(bot.run())
             self.tasks[code] = task
 
-            print(f"[MultiBotManager] {name}({code}) 봇 시작")
+            print(f"[MultiBotManager] {name}({code}) 봇 시작, 자본금: {stock_capital:,}원")
 
         # 모든 태스크 완료 대기
         if self.tasks:
             await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+
+    async def start_single(self, stock_code: str) -> dict:
+        """단일 종목 봇 시작"""
+        # 이미 실행 중이면 거부
+        if stock_code in self.bots and self.bots[stock_code].running:
+            return {
+                "success": False,
+                "message": f"{stock_code}는 이미 실행 중입니다."
+            }
+
+        # 설정 로드
+        config = config_manager.load_config()
+        enabled_stocks = config_manager.get_enabled_stocks(config)
+
+        # 해당 종목 찾기
+        stock = None
+        for s in enabled_stocks:
+            if s['symbol'] == stock_code:
+                stock = s
+                break
+
+        if not stock:
+            return {
+                "success": False,
+                "message": f"{stock_code}는 활성화된 종목이 아닙니다."
+            }
+
+        # 토큰 확인
+        test_mode = config.get('trading', {}).get('test_mode', False)
+        if not test_mode and not self.token:
+            self.token = kis_auth.auth()
+            if not self.token:
+                return {
+                    "success": False,
+                    "message": "인증 실패"
+                }
+
+        # 종목별 자본금
+        stock_capital = config_manager.get_stock_capital(config, stock_code)
+
+        # 봇 생성
+        bot = TradingBot(
+            stock_code=stock_code,
+            stock_name=stock['name'],
+            capital=stock_capital,
+            on_status_update=self._on_bot_status_update
+        )
+
+        if self.token:
+            bot.token = self.token
+
+        self.bots[stock_code] = bot
+        self.running = True
+
+        # 비동기 태스크로 실행
+        task = asyncio.create_task(bot.run())
+        self.tasks[stock_code] = task
+
+        print(f"[MultiBotManager] {stock['name']}({stock_code}) 개별 시작, 자본금: {stock_capital:,}원")
+
+        return {
+            "success": True,
+            "message": f"{stock['name']}({stock_code}) 봇이 시작되었습니다.",
+            "capital": stock_capital
+        }
+
+    async def stop_single(self, stock_code: str) -> dict:
+        """단일 종목 봇 중지"""
+        if stock_code not in self.bots:
+            return {
+                "success": False,
+                "message": f"{stock_code}는 실행 중이 아닙니다."
+            }
+
+        bot = self.bots[stock_code]
+        stock_name = bot.stock_name
+        bot.stop()
+
+        # 태스크 취소
+        if stock_code in self.tasks:
+            task = self.tasks[stock_code]
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            del self.tasks[stock_code]
+
+        del self.bots[stock_code]
+
+        # 모든 봇이 중지되면 running = False
+        if not self.bots:
+            self.running = False
+
+        print(f"[MultiBotManager] {stock_name}({stock_code}) 개별 중지")
+
+        return {
+            "success": True,
+            "message": f"{stock_name}({stock_code}) 봇이 중지되었습니다."
+        }
+
+    async def add_stock(self, stock_code: str, stock_name: str) -> dict:
+        """
+        동적으로 새 종목 추가 및 봇 시작
+        런타임 중 새 종목을 추가하면 해당 종목만 독립적인 루프로 실행됩니다.
+        (시가 기록 → 14분 변동폭 → 매수 감시 → 매도 감시)
+        """
+        # 이미 실행 중인 종목이면 거부
+        if stock_code in self.bots and self.bots[stock_code].running:
+            return {
+                "success": False,
+                "message": f"{stock_name}({stock_code})은 이미 실행 중입니다."
+            }
+
+        # 설정 로드
+        config = config_manager.load_config()
+        test_mode = config.get('trading', {}).get('test_mode', False)
+
+        # 토큰 확인 (실전 모드)
+        if not test_mode and not self.token:
+            self.token = kis_auth.auth()
+            if not self.token:
+                return {
+                    "success": False,
+                    "message": "인증 실패"
+                }
+
+        # 현재 활성 종목 수 + 1로 자본금 재계산
+        current_running = self.get_running_count()
+        total_capital = config['trading']['total_capital']
+        new_capital_per_stock = int(total_capital / (current_running + 1))
+
+        print(f"[MultiBotManager] 동적 추가: {stock_name}({stock_code}), 배정 자본: {new_capital_per_stock:,}원")
+
+        # 새 봇 생성
+        bot = TradingBot(
+            stock_code=stock_code,
+            stock_name=stock_name,
+            capital=new_capital_per_stock,
+            on_status_update=self._on_bot_status_update
+        )
+
+        # 토큰 공유 (실전 모드)
+        if self.token:
+            bot.token = self.token
+
+        self.bots[stock_code] = bot
+
+        # 비동기 태스크로 실행 (독립 루프)
+        task = asyncio.create_task(bot.run())
+        self.tasks[stock_code] = task
+
+        print(f"[MultiBotManager] {stock_name}({stock_code}) 봇 동적 시작 완료")
+
+        return {
+            "success": True,
+            "message": f"{stock_name}({stock_code}) 봇이 시작되었습니다.",
+            "capital_per_stock": new_capital_per_stock
+        }
+
+    async def remove_stock(self, stock_code: str) -> dict:
+        """
+        실행 중인 종목 제거 및 봇 중지
+        """
+        if stock_code not in self.bots:
+            return {
+                "success": False,
+                "message": f"{stock_code}는 실행 중이 아닙니다."
+            }
+
+        bot = self.bots[stock_code]
+        bot.stop()
+
+        # 태스크 취소
+        if stock_code in self.tasks:
+            task = self.tasks[stock_code]
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            del self.tasks[stock_code]
+
+        stock_name = bot.stock_name
+        del self.bots[stock_code]
+
+        print(f"[MultiBotManager] {stock_name}({stock_code}) 봇 제거 완료")
+
+        return {
+            "success": True,
+            "message": f"{stock_name}({stock_code}) 봇이 중지되었습니다."
+        }
 
     async def stop(self):
         """모든 봇 중지"""

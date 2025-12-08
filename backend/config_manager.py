@@ -17,11 +17,12 @@ DEFAULT_CONFIG = {
             "symbol": "005930",
             "name": "삼성전자",
             "market": "KOSPI",
-            "enabled": True  # 활성화 여부
+            "enabled": True,  # 활성화 여부
+            "capital": 0  # 종목별 투자금액 (0이면 균등 배분)
         }
     ],
     "trading": {
-        "total_capital": 3000000,  # 전체 자본금 (종목별 균등 배분)
+        "total_capital": 3000000,  # 전체 자본금 (종목별 개별 설정 안하면 균등 배분)
         "k_value": 0.5,
         "test_mode": False,
         # 익절 설정
@@ -59,9 +60,17 @@ def migrate_to_multi_stock(config):
             "symbol": old_stock.get("symbol", "005930"),
             "name": old_stock.get("name", "삼성전자"),
             "market": old_stock.get("market", "KOSPI"),
-            "enabled": True
+            "enabled": True,
+            "capital": 0
         }]
         del config["stock"]
+
+    # 기존 종목에 capital 필드가 없으면 추가
+    if "stocks" in config:
+        for stock in config["stocks"]:
+            if "capital" not in stock:
+                stock["capital"] = 0
+
     return config
 
 def save_config(config):
@@ -91,14 +100,40 @@ def get_trading_config(config):
     return config.get("trading", DEFAULT_CONFIG["trading"])
 
 def get_capital_per_stock(config):
-    """종목당 배분 자본금을 계산합니다."""
+    """
+    종목당 배분 자본금을 계산합니다.
+    개별 설정이 없는 종목들에 대해서만 균등 배분합니다.
+    """
     trading = get_trading_config(config)
     enabled_stocks = get_enabled_stocks(config)
     if not enabled_stocks:
         return 0
-    return trading["total_capital"] // len(enabled_stocks)
 
-def add_stock(config, symbol, name, market, enabled=True):
+    # 개별 설정된 금액 합계
+    individual_sum = sum(s.get("capital", 0) for s in enabled_stocks if s.get("capital", 0) > 0)
+    # 개별 설정 안된 종목 수
+    no_capital_count = sum(1 for s in enabled_stocks if s.get("capital", 0) <= 0)
+
+    # 남은 금액을 균등 배분
+    remaining = trading["total_capital"] - individual_sum
+    if no_capital_count > 0 and remaining > 0:
+        return remaining // no_capital_count
+    return 0
+
+
+def get_stock_capital(config, symbol):
+    """특정 종목의 투자금액을 가져옵니다."""
+    enabled_stocks = get_enabled_stocks(config)
+    for stock in enabled_stocks:
+        if stock["symbol"] == symbol:
+            capital = stock.get("capital", 0)
+            if capital > 0:
+                return capital
+            # 개별 설정 없으면 균등 배분
+            return get_capital_per_stock(config)
+    return 0
+
+def add_stock(config, symbol, name, market, enabled=True, capital=0):
     """종목을 추가합니다."""
     if "stocks" not in config:
         config["stocks"] = []
@@ -110,6 +145,7 @@ def add_stock(config, symbol, name, market, enabled=True):
             stock["name"] = name
             stock["market"] = market
             stock["enabled"] = enabled
+            stock["capital"] = capital
             return config
 
     # 새 종목 추가
@@ -117,8 +153,19 @@ def add_stock(config, symbol, name, market, enabled=True):
         "symbol": symbol,
         "name": name,
         "market": market,
-        "enabled": enabled
+        "enabled": enabled,
+        "capital": capital
     })
+    return config
+
+
+def update_stock_capital(config, symbol, capital):
+    """종목의 투자금액을 업데이트합니다."""
+    if "stocks" in config:
+        for stock in config["stocks"]:
+            if stock["symbol"] == symbol:
+                stock["capital"] = capital
+                break
     return config
 
 def remove_stock(config, symbol):

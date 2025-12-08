@@ -63,6 +63,7 @@ class StockConfigItem(BaseModel):
     name: str
     market: str
     enabled: bool = True
+    capital: int = 0  # 종목별 투자금액 (0이면 균등 배분)
 
 class ConfigUpdateV2(BaseModel):
     stocks: Optional[List[StockConfigItem]] = None
@@ -316,7 +317,8 @@ async def update_config(config_update: ConfigUpdate):
                     "symbol": s.symbol,
                     "name": s.name,
                     "market": s.market,
-                    "enabled": s.enabled
+                    "enabled": s.enabled,
+                    "capital": s.capital
                 }
                 for s in config_update.stocks
             ]
@@ -427,13 +429,40 @@ async def get_trading_status():
     enabled_stocks = config_manager.get_enabled_stocks(config)
 
     manager = trading_bot.get_manager()
-    running_count = manager.get_running_count() if manager_running else 0
+    running_count = manager.get_running_count() if manager else 0
+
+    # 매니저에서 직접 상태 가져오기
+    manager_statuses = manager.get_all_statuses() if manager else {}
 
     # 응답 구성
     stocks_status = {}
     for stock in enabled_stocks:
         code = stock["symbol"]
-        if code in trading_states:
+
+        # 우선순위: 매니저 상태 > trading_states > 기본값
+        if code in manager_statuses:
+            state = manager_statuses[code]
+            stocks_status[code] = {
+                "stock_code": code,
+                "stock_name": stock["name"],
+                "status": state.get("status", "대기"),
+                "running": state.get("running", False),
+                "current_price": state.get("current_price"),
+                "target_price": state.get("target_price"),
+                "open_price": state.get("open_price"),
+                "range_14min": state.get("range_14min"),
+                "atr": state.get("atr"),
+                "atr_pct": state.get("atr_pct"),
+                "risk_level": state.get("risk_level"),
+                "buy_qty": state.get("buy_qty", 0),
+                "bought": state.get("bought", False),
+                "buy_price": state.get("buy_price"),
+                "sold": state.get("sold", False),
+                "sell_price": state.get("sell_price"),
+                "profit_loss": state.get("profit_loss"),
+                "profit_loss_pct": state.get("profit_loss_pct")
+            }
+        elif code in trading_states:
             state = trading_states[code]
             stocks_status[code] = {
                 "stock_code": code,
@@ -462,6 +491,10 @@ async def get_trading_status():
                 "status": "대기",
                 "running": False
             }
+
+    # manager_running 업데이트
+    if manager:
+        manager_running = manager.is_running()
 
     return {
         "bot_running": manager_running,
@@ -531,6 +564,150 @@ async def stop_trading():
         return {"success": True, "message": "자동매매가 중지되었습니다"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"매매 중지 실패: {str(e)}")
+
+
+class DynamicStockRequest(BaseModel):
+    symbol: str
+    name: str
+
+
+@app.post("/api/trading/start/{symbol}")
+async def start_single_stock(symbol: str):
+    """단일 종목 자동매매 시작"""
+    global manager_running
+
+    try:
+        manager = trading_bot.get_manager()
+
+        # 매니저가 초기화되지 않았거나 콜백이 없으면 새로 생성
+        if manager is None or manager.on_status_update is None:
+            manager = trading_bot.create_new_manager(on_status_update=on_manager_status_update)
+
+        result = await manager.start_single(symbol)
+
+        if result["success"]:
+            manager_running = True
+            # 초기 상태 설정
+            config = config_manager.load_config()
+            for stock in config_manager.get_enabled_stocks(config):
+                if stock["symbol"] == symbol:
+                    trading_states[symbol] = {
+                        "stock_code": symbol,
+                        "stock_name": stock["name"],
+                        "status": "시작 중...",
+                        "running": True
+                    }
+                    break
+            return {
+                "success": True,
+                "message": result["message"],
+                "capital": result.get("capital")
+            }
+        else:
+            raise HTTPException(status_code=400, detail=result["message"])
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"종목 시작 실패: {str(e)}")
+
+
+@app.post("/api/trading/stop/{symbol}")
+async def stop_single_stock(symbol: str):
+    """단일 종목 자동매매 중지"""
+    global manager_running
+
+    try:
+        manager = trading_bot.get_manager()
+        if manager is None:
+            raise HTTPException(status_code=400, detail="매매가 실행 중이 아닙니다.")
+
+        result = await manager.stop_single(symbol)
+
+        if result["success"]:
+            # 상태에서 제거
+            if symbol in trading_states:
+                trading_states[symbol]["running"] = False
+                trading_states[symbol]["status"] = "중지됨"
+
+            # 모든 봇이 중지되면 manager_running = False
+            if not manager.is_running():
+                manager_running = False
+
+            return {"success": True, "message": result["message"]}
+        else:
+            raise HTTPException(status_code=400, detail=result["message"])
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"종목 중지 실패: {str(e)}")
+
+
+@app.post("/api/trading/add-stock")
+async def add_stock_dynamic(request: DynamicStockRequest):
+    """
+    매매 중 동적으로 종목 추가
+    새 종목은 독립적인 루프로 실행됩니다 (시가 → 14분 변동폭 → 매수 → 매도)
+    """
+    global manager_running
+
+    try:
+        if not manager_running:
+            raise HTTPException(
+                status_code=400,
+                detail="매매가 실행 중이 아닙니다. 먼저 매매를 시작하세요."
+            )
+
+        manager = trading_bot.get_manager()
+        result = await manager.add_stock(request.symbol, request.name)
+
+        if result["success"]:
+            return {
+                "success": True,
+                "message": result["message"],
+                "capital_per_stock": result.get("capital_per_stock")
+            }
+        else:
+            raise HTTPException(status_code=400, detail=result["message"])
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"종목 추가 실패: {str(e)}")
+
+
+@app.delete("/api/trading/remove-stock/{symbol}")
+async def remove_stock_dynamic(symbol: str):
+    """
+    매매 중 동적으로 종목 제거
+    해당 종목의 봇이 중지되고 제거됩니다.
+    """
+    global manager_running
+
+    try:
+        if not manager_running:
+            raise HTTPException(
+                status_code=400,
+                detail="매매가 실행 중이 아닙니다."
+            )
+
+        manager = trading_bot.get_manager()
+        result = await manager.remove_stock(symbol)
+
+        if result["success"]:
+            # 상태에서도 제거
+            if symbol in trading_states:
+                del trading_states[symbol]
+
+            return {"success": True, "message": result["message"]}
+        else:
+            raise HTTPException(status_code=400, detail=result["message"])
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"종목 제거 실패: {str(e)}")
 
 @app.get("/api/trading/logs")
 async def get_trade_logs():

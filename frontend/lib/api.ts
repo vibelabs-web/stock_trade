@@ -37,6 +37,7 @@ export interface StockConfigItem {
   name: string;
   market: string;
   enabled: boolean;
+  capital?: number;  // 종목별 투자금액 (0이면 균등 배분)
 }
 
 // 하위 호환용 단일 종목 설정
@@ -267,6 +268,34 @@ export const api = {
     },
     deleteLogs: async (): Promise<{ success: boolean; message: string }> => {
       const response = await apiClient.delete('/api/trading/logs');
+      return response.data;
+    },
+    // 동적 종목 추가 (매매 중)
+    addStockDynamic: async (symbol: string, name: string): Promise<{
+      success: boolean;
+      message: string;
+      capital_per_stock?: number;
+    }> => {
+      const response = await apiClient.post('/api/trading/add-stock', { symbol, name });
+      return response.data;
+    },
+    // 동적 종목 제거 (매매 중)
+    removeStockDynamic: async (symbol: string): Promise<{ success: boolean; message: string }> => {
+      const response = await apiClient.delete(`/api/trading/remove-stock/${symbol}`);
+      return response.data;
+    },
+    // 단일 종목 시작
+    startSingle: async (symbol: string): Promise<{
+      success: boolean;
+      message: string;
+      capital?: number;
+    }> => {
+      const response = await apiClient.post(`/api/trading/start/${symbol}`);
+      return response.data;
+    },
+    // 단일 종목 중지
+    stopSingle: async (symbol: string): Promise<{ success: boolean; message: string }> => {
+      const response = await apiClient.post(`/api/trading/stop/${symbol}`);
       return response.data;
     },
   },

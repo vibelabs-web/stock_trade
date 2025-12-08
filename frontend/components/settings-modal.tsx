@@ -12,14 +12,15 @@ import {
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
-import { api, Config, StockInfo, StockConfigItem } from '@/lib/api';
-import { Search, X, Plus, ToggleLeft, ToggleRight } from 'lucide-react';
+import { api, Config, StockInfo, StockConfigItem, AccountBalance } from '@/lib/api';
+import { Search, X, Plus, ToggleLeft, ToggleRight, Wallet } from 'lucide-react';
 
 interface SettingsModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentConfig: Config | null;
   onSave: (config: Config) => void;
+  isBotRunning?: boolean;  // 매매 실행 중인지 여부
 }
 
 export function SettingsModal({
@@ -27,6 +28,7 @@ export function SettingsModal({
   onOpenChange,
   currentConfig,
   onSave,
+  isBotRunning = false,
 }: SettingsModalProps) {
   const [capital, setCapital] = useState(3000000);
   const [kValue, setKValue] = useState(0.5);
@@ -46,6 +48,36 @@ export function SettingsModal({
   const [searchResults, setSearchResults] = useState<StockInfo[]>([]);
   const [searching, setSearching] = useState(false);
 
+  // 계좌 잔고
+  const [accountBalance, setAccountBalance] = useState<number | null>(null);
+  const [loadingBalance, setLoadingBalance] = useState(false);
+
+  // 모달 열릴 때 잔고 조회
+  useEffect(() => {
+    if (open) {
+      fetchBalance();
+    }
+  }, [open]);
+
+  const fetchBalance = async () => {
+    try {
+      setLoadingBalance(true);
+      const data = await api.account.getBalance();
+      setAccountBalance(data.balance);
+    } catch (error) {
+      console.error('잔고 조회 실패:', error);
+      setAccountBalance(null);
+    } finally {
+      setLoadingBalance(false);
+    }
+  };
+
+  const handleUseBalance = () => {
+    if (accountBalance !== null && accountBalance > 0) {
+      setCapital(accountBalance);
+    }
+  };
+
   useEffect(() => {
     if (currentConfig) {
       setCapital(currentConfig.trading.total_capital);
@@ -55,16 +87,20 @@ export function SettingsModal({
       setTakeProfitMultiplier(currentConfig.trading.take_profit_multiplier || 1.0);
       setTakeProfitPct(currentConfig.trading.take_profit_pct || 3.0);
 
-      // 멀티 종목 로드
+      // 멀티 종목 로드 (capital 필드 기본값 보장)
       if (currentConfig.stocks && currentConfig.stocks.length > 0) {
-        setStocks(currentConfig.stocks);
+        setStocks(currentConfig.stocks.map(s => ({
+          ...s,
+          capital: s.capital ?? 0  // capital이 undefined면 0으로 설정
+        })));
       } else if (currentConfig.stock) {
         // 하위 호환: 단일 종목을 배열로 변환
         setStocks([{
           symbol: currentConfig.stock.symbol,
           name: currentConfig.stock.name,
           market: currentConfig.stock.market,
-          enabled: true
+          enabled: true,
+          capital: 0
         }]);
       }
     }
@@ -85,7 +121,7 @@ export function SettingsModal({
     }
   };
 
-  const handleAddStock = (stock: StockInfo) => {
+  const handleAddStock = async (stock: StockInfo) => {
     // 중복 체크
     if (stocks.some(s => s.symbol === stock.code)) {
       alert('이미 추가된 종목입니다.');
@@ -98,22 +134,62 @@ export function SettingsModal({
       return;
     }
 
-    setStocks([...stocks, {
+    const newStock: StockConfigItem = {
       symbol: stock.code,
       name: stock.name,
       market: stock.market,
-      enabled: true
-    }]);
+      enabled: true,
+      capital: 0  // 기본값: 균등 배분
+    };
 
+    // 매매 중이면 동적으로 봇 추가
+    if (isBotRunning) {
+      try {
+        // 먼저 설정에 종목 추가
+        await api.config.addStock(newStock);
+
+        // 동적으로 봇 시작
+        const result = await api.trading.addStockDynamic(stock.code, stock.name);
+        console.log('동적 종목 추가:', result.message);
+
+        if (result.capital_per_stock) {
+          alert(`${stock.name} 추가 완료!\n종목당 자본금: ${result.capital_per_stock.toLocaleString()}원`);
+        }
+      } catch (error: any) {
+        console.error('동적 종목 추가 실패:', error);
+        const errorMsg = error.response?.data?.detail || error.message || '알 수 없는 오류';
+        alert(`동적 종목 추가 실패: ${errorMsg}`);
+        return;
+      }
+    }
+
+    setStocks([...stocks, newStock]);
     setSearchResults([]);
     setSearchQuery('');
   };
 
-  const handleRemoveStock = (symbol: string) => {
+  const handleRemoveStock = async (symbol: string) => {
     if (stocks.length <= 1) {
       alert('최소 1개 종목은 필요합니다.');
       return;
     }
+
+    const stockToRemove = stocks.find(s => s.symbol === symbol);
+
+    // 매매 중이면 해당 봇도 중지
+    if (isBotRunning && stockToRemove) {
+      try {
+        await api.trading.removeStockDynamic(symbol);
+        await api.config.removeStock(symbol);
+        console.log(`${stockToRemove.name} 봇 중지 완료`);
+      } catch (error: any) {
+        console.error('동적 종목 제거 실패:', error);
+        const errorMsg = error.response?.data?.detail || error.message || '알 수 없는 오류';
+        alert(`종목 제거 실패: ${errorMsg}`);
+        return;
+      }
+    }
+
     setStocks(stocks.filter(s => s.symbol !== symbol));
   };
 
@@ -124,9 +200,27 @@ export function SettingsModal({
   };
 
   const getEnabledCount = () => stocks.filter(s => s.enabled).length;
+
+  // 개별 설정된 금액 합계와 균등 배분 금액 계산
+  const getCapitalInfo = () => {
+    const enabledStocks = stocks.filter(s => s.enabled);
+    const individualSum = enabledStocks.reduce((sum, s) => sum + (s.capital || 0), 0);
+    const noCapitalCount = enabledStocks.filter(s => !s.capital || s.capital <= 0).length;
+    const remaining = capital - individualSum;
+    const equalShare = noCapitalCount > 0 && remaining > 0 ? Math.floor(remaining / noCapitalCount) : 0;
+    return { individualSum, noCapitalCount, remaining, equalShare };
+  };
+
   const getCapitalPerStock = () => {
     const enabledCount = getEnabledCount();
     return enabledCount > 0 ? Math.floor(capital / enabledCount) : 0;
+  };
+
+  // 종목별 투자금액 변경
+  const handleStockCapitalChange = (symbol: string, newCapital: number) => {
+    setStocks(stocks.map(s =>
+      s.symbol === symbol ? { ...s, capital: newCapital } : s
+    ));
   };
 
   const handleSave = async () => {
@@ -217,48 +311,86 @@ export function SettingsModal({
             {/* 등록된 종목 리스트 */}
             {stocks.length > 0 && (
               <div className="space-y-2">
-                {stocks.map((stock, index) => (
-                  <div
-                    key={stock.symbol}
-                    className={`flex items-center justify-between p-3 rounded-lg border ${
-                      stock.enabled ? 'bg-primary/5 border-primary/20' : 'bg-muted/50 opacity-60'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <span className="text-xs text-muted-foreground w-4">{index + 1}</span>
-                      <div>
-                        <p className={`font-medium ${!stock.enabled ? 'line-through' : ''}`}>
-                          {stock.name}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {stock.symbol} | {stock.market}
-                        </p>
+                {stocks.map((stock, index) => {
+                  const capitalInfo = getCapitalInfo();
+                  const displayCapital = stock.capital && stock.capital > 0
+                    ? stock.capital
+                    : capitalInfo.equalShare;
+
+                  return (
+                    <div
+                      key={stock.symbol}
+                      className={`p-3 rounded-lg border ${
+                        stock.enabled ? 'bg-primary/5 border-primary/20' : 'bg-muted/50 opacity-60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                          <span className="text-xs text-muted-foreground w-4">{index + 1}</span>
+                          <div>
+                            <p className={`font-medium ${!stock.enabled ? 'line-through' : ''}`}>
+                              {stock.name}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {stock.symbol} | {stock.market}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleToggleStock(stock.symbol)}
+                            className="h-8 w-8 p-0"
+                          >
+                            {stock.enabled ? (
+                              <ToggleRight className="h-5 w-5 text-green-500" />
+                            ) : (
+                              <ToggleLeft className="h-5 w-5 text-gray-400" />
+                            )}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleRemoveStock(stock.symbol)}
+                            className="h-8 w-8 p-0 text-red-500 hover:text-red-600 hover:bg-red-50"
+                          >
+                            <X className="h-4 w-4" />
+                          </Button>
+                        </div>
                       </div>
+
+                      {/* 종목별 투자금액 설정 */}
+                      {stock.enabled && (
+                        <div className="mt-2 pt-2 border-t border-dashed">
+                          <div className="flex items-center gap-2">
+                            <Label className="text-xs text-muted-foreground whitespace-nowrap">
+                              투자금액:
+                            </Label>
+                            <Input
+                              type="number"
+                              value={stock.capital || ''}
+                              onChange={(e) => handleStockCapitalChange(stock.symbol, Number(e.target.value))}
+                              placeholder={`자동 (${capitalInfo.equalShare.toLocaleString()}원)`}
+                              className="h-7 text-sm"
+                              min={0}
+                              step={100000}
+                            />
+                            <span className="text-xs text-muted-foreground whitespace-nowrap">
+                              {stock.capital && stock.capital > 0
+                                ? `${stock.capital.toLocaleString()}원`
+                                : `자동: ${displayCapital.toLocaleString()}원`
+                              }
+                            </span>
+                          </div>
+                          <p className="text-xs text-muted-foreground mt-1">
+                            0 또는 빈값 = 균등 배분
+                          </p>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleToggleStock(stock.symbol)}
-                        className="h-8 w-8 p-0"
-                      >
-                        {stock.enabled ? (
-                          <ToggleRight className="h-5 w-5 text-green-500" />
-                        ) : (
-                          <ToggleLeft className="h-5 w-5 text-gray-400" />
-                        )}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleRemoveStock(stock.symbol)}
-                        className="h-8 w-8 p-0 text-red-500 hover:text-red-600 hover:bg-red-50"
-                      >
-                        <X className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -313,16 +445,35 @@ export function SettingsModal({
               총 투자금
             </Label>
             <div className="col-span-3">
-              <Input
-                id="capital"
-                type="number"
-                value={capital}
-                onChange={(e) => setCapital(Number(e.target.value))}
-                min={100000}
-                step={100000}
-              />
+              <div className="flex gap-2">
+                <Input
+                  id="capital"
+                  type="number"
+                  value={capital}
+                  onChange={(e) => setCapital(Number(e.target.value))}
+                  min={100000}
+                  step={100000}
+                  className="flex-1"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleUseBalance}
+                  disabled={loadingBalance || accountBalance === null || accountBalance <= 0}
+                  className="whitespace-nowrap"
+                >
+                  <Wallet className="h-4 w-4 mr-1" />
+                  {loadingBalance ? '...' : '예수금 사용'}
+                </Button>
+              </div>
               <p className="text-xs text-muted-foreground mt-1">
                 {capital.toLocaleString()}원 (종목당 {getCapitalPerStock().toLocaleString()}원 배분)
+                {accountBalance !== null && (
+                  <span className="ml-2 text-yellow-600">
+                    | 예수금: {accountBalance.toLocaleString()}원
+                  </span>
+                )}
               </p>
             </div>
           </div>

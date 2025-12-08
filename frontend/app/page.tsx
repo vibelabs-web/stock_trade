@@ -11,7 +11,17 @@ import { Settings, Play, Square, RefreshCw, TrendingUp, BarChart3, Trash2, Circl
 import { BacktestModal } from '@/components/backtest-modal';
 
 // 개별 종목 상태 카드 컴포넌트
-function StockStatusCard({ status }: { status: StockTradingStatus }) {
+function StockStatusCard({
+  status,
+  onStart,
+  onStop,
+  isLoading
+}: {
+  status: StockTradingStatus;
+  onStart: (symbol: string) => void;
+  onStop: (symbol: string) => void;
+  isLoading?: boolean;
+}) {
   const getStatusColor = () => {
     if (status.sold) return 'border-green-500 bg-green-50 dark:bg-green-950/20';
     if (status.bought) return 'border-blue-500 bg-blue-50 dark:bg-blue-950/20';
@@ -40,8 +50,28 @@ function StockStatusCard({ status }: { status: StockTradingStatus }) {
             {badge.text}
           </span>
         </div>
-        <div className="text-right">
-          <p className="text-sm text-muted-foreground">{status.status}</p>
+        <div className="flex items-center gap-2">
+          <p className="text-sm text-muted-foreground mr-2">{status.status}</p>
+          {status.running ? (
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => onStop(status.stock_code)}
+              disabled={isLoading}
+            >
+              <Square className="h-3 w-3 mr-1" />
+              중지
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() => onStart(status.stock_code)}
+              disabled={isLoading}
+            >
+              <Play className="h-3 w-3 mr-1" />
+              시작
+            </Button>
+          )}
         </div>
       </div>
 
@@ -151,15 +181,6 @@ export default function Home() {
     }
   }, [configData, selectedStock]);
 
-  const handleStartTrading = async () => {
-    try {
-      await api.trading.start();
-      mutateStatus();
-    } catch (error) {
-      alert('매매 시작 실패');
-    }
-  };
-
   const handleStopTrading = async () => {
     try {
       await api.trading.stop();
@@ -169,7 +190,38 @@ export default function Home() {
     }
   };
 
-  const isRunning = tradingStatus?.bot_running || false;
+  // 단일 종목 시작
+  const [singleLoading, setSingleLoading] = useState<string | null>(null);
+
+  const handleStartSingle = async (symbol: string) => {
+    setSingleLoading(symbol);
+    try {
+      await api.trading.startSingle(symbol);
+      mutateStatus();
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : '종목 시작 실패';
+      alert(errorMessage);
+    } finally {
+      setSingleLoading(null);
+    }
+  };
+
+  // 단일 종목 중지
+  const handleStopSingle = async (symbol: string) => {
+    setSingleLoading(symbol);
+    try {
+      await api.trading.stopSingle(symbol);
+      mutateStatus();
+    } catch (error: unknown) {
+      const errorMessage = error instanceof Error ? error.message : '종목 중지 실패';
+      alert(errorMessage);
+    } finally {
+      setSingleLoading(null);
+    }
+  };
+
+  // 하나라도 실행 중이면 true
+  const isRunning = (tradingStatus?.running_count || 0) > 0;
 
   return (
     <main className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">
@@ -310,8 +362,14 @@ export default function Home() {
                 <p className="text-xs text-muted-foreground mb-2">등록 종목</p>
                 <div className="flex flex-wrap gap-2">
                   {config.stocks?.map((stock) => {
-                    const enabledCount = config.stocks?.filter(s => s.enabled).length || 1;
-                    const capitalPerStock = Math.floor(config.trading.total_capital / enabledCount);
+                    // 종목별 자본금 계산
+                    const enabledStocks = config.stocks?.filter(s => s.enabled) || [];
+                    const individualSum = enabledStocks.reduce((sum, s) => sum + (s.capital || 0), 0);
+                    const noCapitalCount = enabledStocks.filter(s => !s.capital || s.capital <= 0).length;
+                    const remaining = config.trading.total_capital - individualSum;
+                    const equalShare = noCapitalCount > 0 && remaining > 0 ? Math.floor(remaining / noCapitalCount) : 0;
+                    const stockCapital = stock.capital && stock.capital > 0 ? stock.capital : equalShare;
+
                     return (
                       <div
                         key={stock.symbol}
@@ -329,7 +387,11 @@ export default function Home() {
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {stock.symbol} · {stock.enabled ? formatCurrency(capitalPerStock) : '비활성'}
+                          {stock.symbol} · {stock.enabled
+                            ? (stock.capital && stock.capital > 0
+                                ? `${formatCurrency(stockCapital)} (개별)`
+                                : formatCurrency(stockCapital))
+                            : '비활성'}
                         </p>
                       </div>
                     );
@@ -340,13 +402,18 @@ export default function Home() {
               {/* 매매 설정 요약 */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="p-4 rounded-lg bg-green-50 dark:bg-green-950/20 border">
-                  <p className="text-xs text-muted-foreground mb-1">총 투자금</p>
+                  <p className="text-xs text-muted-foreground mb-1">설정 투자금</p>
                   <p className="text-xl font-bold text-green-600 dark:text-green-400">
                     {formatCurrency(config.trading.total_capital)}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">
                     종목당 {formatCurrency(Math.floor(config.trading.total_capital / (config.stocks?.filter(s => s.enabled).length || 1)))}
                   </p>
+                  {accountData && config.trading.total_capital !== accountData.balance && (
+                    <p className="text-xs text-orange-500 mt-1">
+                      ⚠️ 예수금과 다름 ({formatCurrency(accountData.balance)})
+                    </p>
+                  )}
                 </div>
                 <div className="p-4 rounded-lg bg-blue-50 dark:bg-blue-950/20 border">
                   <p className="text-xs text-muted-foreground mb-1">K값 / 모드</p>
@@ -380,43 +447,50 @@ export default function Home() {
               <div>
                 <CardTitle>매매 상태</CardTitle>
                 <CardDescription>
-                  {isRunning
-                    ? `${tradingStatus?.running_count || 0}/${tradingStatus?.total_count || 0}개 종목 실행 중`
-                    : '자동매매 대기 중'}
+                  {tradingStatus?.running_count && tradingStatus.running_count > 0
+                    ? `${tradingStatus.running_count}/${tradingStatus?.total_count || 0}개 종목 실행 중`
+                    : '종목별로 시작 버튼을 눌러 매매를 시작하세요'}
                 </CardDescription>
               </div>
-              <div className="flex gap-2">
-                <Button
-                  size="lg"
-                  onClick={handleStartTrading}
-                  disabled={isRunning}
-                >
-                  <Play className="mr-2 h-5 w-5" />
-                  자동매매 시작
-                </Button>
+              {/* 전체 중지 버튼 (실행 중인 종목이 있을 때만 표시) */}
+              {tradingStatus?.running_count && tradingStatus.running_count > 0 && (
                 <Button
                   size="lg"
                   variant="destructive"
                   onClick={handleStopTrading}
-                  disabled={!isRunning}
                 >
                   <Square className="mr-2 h-5 w-5" />
-                  중지
+                  전체 중지
                 </Button>
-              </div>
+              )}
             </div>
           </CardHeader>
           <CardContent>
-            {/* 멀티 종목 상태 */}
-            {isRunning && tradingStatus?.stocks && Object.keys(tradingStatus.stocks).length > 0 ? (
+            {/* 멀티 종목 상태 - 설정된 종목 모두 표시 */}
+            {config?.stocks && config.stocks.filter(s => s.enabled).length > 0 ? (
               <div className="space-y-4">
-                {Object.entries(tradingStatus.stocks).map(([code, status]) => (
-                  <StockStatusCard key={code} status={status} />
-                ))}
+                {config.stocks.filter(s => s.enabled).map((stock) => {
+                  // tradingStatus에서 해당 종목 상태 가져오기
+                  const stockStatus: StockTradingStatus = tradingStatus?.stocks?.[stock.symbol] || {
+                    stock_code: stock.symbol,
+                    stock_name: stock.name,
+                    status: '대기',
+                    running: false,
+                  };
+                  return (
+                    <StockStatusCard
+                      key={stock.symbol}
+                      status={stockStatus}
+                      onStart={handleStartSingle}
+                      onStop={handleStopSingle}
+                      isLoading={singleLoading === stock.symbol}
+                    />
+                  );
+                })}
               </div>
             ) : (
               <p className="text-center text-muted-foreground py-8">
-                {isRunning ? '종목 상태 로딩 중...' : '매매 시작 버튼을 눌러주세요'}
+                설정에서 종목을 추가해주세요
               </p>
             )}
           </CardContent>
@@ -475,13 +549,15 @@ export default function Home() {
                         <td className="p-3">{log.date}</td>
                         <td className="p-3">{log.time}</td>
                         <td className="p-3 font-mono">{log.symbol}</td>
-                        <td className="p-3 text-right">{formatCurrency(log.price)}</td>
+                        <td className="p-3 text-right">
+                          {typeof log.price === 'number' ? formatCurrency(log.price) : log.price}
+                        </td>
                         <td className="p-3 text-right">{formatNumber(log.quantity)}</td>
                         <td className="p-3 text-right font-semibold">
-                          {formatCurrency(log.total_amount)}
+                          {formatCurrency(log.total_amount || 0)}
                         </td>
                         <td className="p-3 text-right text-sm text-muted-foreground">
-                          {formatNumber(log.atr)}
+                          {typeof log.atr === 'number' ? formatNumber(log.atr) : log.atr}
                         </td>
                       </tr>
                     ))}
@@ -505,6 +581,7 @@ export default function Home() {
             setConfig(newConfig);
             mutateConfig();
           }}
+          isBotRunning={isRunning}
         />
 
         {/* 백테스트 모달 */}
