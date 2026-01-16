@@ -23,6 +23,7 @@ import kis_auth
 import kis_api
 import logic
 import config_manager
+import slack_notify
 
 
 class TradingBot:
@@ -411,6 +412,16 @@ class TradingBot:
                         # 로그 기록
                         self.write_trade_log(code, self.current_price, self.buy_qty, self.atr)
 
+                        # Slack 알림
+                        try:
+                            slack_notify.notify_buy(
+                                self.stock_name, code,
+                                self.current_price, self.buy_qty,
+                                self.target_price
+                            )
+                        except Exception as e:
+                            print(f"Slack 알림 실패: {e}")
+
                         # Phase 4로 이동 (매도 감시)
                         break
                     else:
@@ -432,6 +443,10 @@ class TradingBot:
 
         except Exception as e:
             self.update_status(f"❌ 오류 발생: {str(e)}")
+            try:
+                slack_notify.notify_error(f"{self.stock_name}({code}): {str(e)}")
+            except:
+                pass
 
         finally:
             self.running = False
@@ -563,6 +578,16 @@ class TradingBot:
 
                     # 매도 로그 기록
                     self.write_sell_log(code, self.sell_price, self.buy_qty, sell_reason)
+
+                    # Slack 알림
+                    try:
+                        slack_notify.notify_sell(
+                            self.stock_name, code,
+                            self.buy_price, self.sell_price,
+                            self.buy_qty, sell_reason
+                        )
+                    except Exception as e:
+                        print(f"Slack 알림 실패: {e}")
                 else:
                     self.update_status("❌ 매도 실패")
 
@@ -728,6 +753,12 @@ class MultiBotManager:
                 return
 
         print(f"[MultiBotManager] {len(enabled_stocks)}개 종목 시작")
+
+        # Slack 매매 시작 알림
+        try:
+            slack_notify.notify_trading_start(enabled_stocks)
+        except Exception as e:
+            print(f"Slack 알림 실패: {e}")
 
         # 각 종목별 봇 생성 및 시작
         for stock in enabled_stocks:
@@ -974,6 +1005,12 @@ class MultiBotManager:
 
         self.bots.clear()
         self.tasks.clear()
+
+        # 매매 종료 알림
+        try:
+            slack_notify.notify_trading_stop()
+        except Exception as e:
+            print(f"Slack 알림 실패: {e}")
 
     def stop_sync(self):
         """동기 중지 (API 호출용)"""

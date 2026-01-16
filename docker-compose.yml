@@ -1,0 +1,50 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: stock-backend
+    ports:
+      - "8100:8100"
+    volumes:
+      # secrets.toml 마운트 (API 키) - backend의 상위 디렉토리
+      - ./.streamlit:/secrets/.streamlit:ro
+      # 설정 파일 마운트
+      - ./user_config.toml:/secrets/user_config.toml
+      # 로그 디렉토리
+      - ./logs:/app/logs
+      # 매매 기록
+      - ./trade_log.csv:/secrets/trade_log.csv
+    environment:
+      - TZ=Asia/Seoul
+      - SECRETS_DIR=/secrets
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8100/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - NEXT_PUBLIC_API_URL=http://localhost:8100
+    container_name: stock-frontend
+    ports:
+      - "3100:3100"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8100
+      - TZ=Asia/Seoul
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  default:
+    name: stock-trading-network

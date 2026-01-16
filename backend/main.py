@@ -30,7 +30,7 @@ app = FastAPI(
 # CORS 설정 (Next.js 개발 서버 허용)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:3001"],
+    allow_origins=["http://localhost:3000", "http://localhost:3001", "http://localhost:3100"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -170,7 +170,12 @@ async def get_auth_token():
         import json
 
         import toml
-        secrets_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.streamlit', 'secrets.toml')
+        # Docker 환경변수 SECRETS_DIR 우선 사용
+        secrets_dir = os.environ.get('SECRETS_DIR')
+        if secrets_dir:
+            secrets_path = os.path.join(secrets_dir, '.streamlit', 'secrets.toml')
+        else:
+            secrets_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.streamlit', 'secrets.toml')
         secrets = toml.load(secrets_path)
 
         APP_KEY = secrets["APP_KEY"]
@@ -853,4 +858,4 @@ async def optimize_k_api(request: KOptimizationRequest):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="0.0.0.0", port=8100, reload=True)

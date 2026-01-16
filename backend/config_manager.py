@@ -7,8 +7,12 @@ import toml
 import os
 from datetime import datetime
 
-# 프로젝트 루트의 config 파일 경로
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "user_config.toml")
+# 프로젝트 루트의 config 파일 경로 (Docker 환경변수 지원)
+_secrets_dir = os.environ.get('SECRETS_DIR')
+if _secrets_dir:
+    CONFIG_FILE = os.path.join(_secrets_dir, "user_config.toml")
+else:
+    CONFIG_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), "user_config.toml")
 
 DEFAULT_CONFIG = {
     # 멀티 종목 리스트 (최대 5개 권장)

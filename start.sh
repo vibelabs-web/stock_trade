@@ -36,7 +36,7 @@ source venv/bin/activate
 pip install -q -r backend/requirements.txt
 
 # 백엔드 서버 시작 (백그라운드)
-echo -e "${GREEN}✅ 백엔드 서버를 시작합니다 (포트 8000)${NC}"
+echo -e "${GREEN}✅ 백엔드 서버를 시작합니다 (포트 8100)${NC}"
 cd backend
 python main.py > ../backend.log 2>&1 &
 BACKEND_PID=$!
@@ -69,7 +69,7 @@ if [ ! -f ".env.local" ]; then
     cp .env.local.example .env.local
 fi
 
-echo -e "${GREEN}✅ 프론트엔드 서버를 시작합니다 (포트 3001)${NC}"
+echo -e "${GREEN}✅ 프론트엔드 서버를 시작합니다 (포트 3100)${NC}"
 npm run dev > ../frontend.log 2>&1 &
 FRONTEND_PID=$!
 
@@ -80,9 +80,9 @@ echo "======================================"
 echo -e "${GREEN}🚀 서버가 시작되었습니다!${NC}"
 echo "======================================"
 echo ""
-echo "📡 백엔드 API:    http://localhost:8000"
-echo "📄 API 문서:      http://localhost:8000/docs"
-echo "🌐 프론트엔드:    http://localhost:3001"
+echo "📡 백엔드 API:    http://localhost:8100"
+echo "📄 API 문서:      http://localhost:8100/docs"
+echo "🌐 프론트엔드:    http://localhost:3100"
 echo ""
 echo "PID: Backend=$BACKEND_PID, Frontend=$FRONTEND_PID"
 echo ""

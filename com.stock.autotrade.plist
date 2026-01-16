@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- 고유 식별자 -->
+    <key>Label</key>
+    <string>com.stock.autotrade</string>
+
+    <!-- 실행할 스크립트 -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Volumes/Database/Project/stock_trade/auto_trade_docker.sh</string>
+    </array>
+
+    <!-- 실행 시간: 매일 오전 8:55 (장 시작 5분 전) -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>8</integer>
+        <key>Minute</key>
+        <integer>55</integer>
+    </dict>
+
+    <!-- 주말 제외 (월~금만 실행) - 별도 스크립트에서 처리 -->
+
+    <!-- 작업 디렉토리 -->
+    <key>WorkingDirectory</key>
+    <string>/Volumes/Database/Project/stock_trade</string>
+
+    <!-- 로그 출력 -->
+    <key>StandardOutPath</key>
+    <string>/Volumes/Database/Project/stock_trade/logs/launchd_stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Volumes/Database/Project/stock_trade/logs/launchd_stderr.log</string>
+
+    <!-- 환경변수 -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>TZ</key>
+        <string>Asia/Seoul</string>
+    </dict>
+
+    <!-- 부팅 시 자동 로드 -->
+    <key>RunAtLoad</key>
+    <false/>
+
+    <!-- 실패 시 재시도 안함 -->
+    <key>KeepAlive</key>
+    <false/>
+</dict>
+</plist>

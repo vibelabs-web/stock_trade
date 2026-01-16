@@ -4,20 +4,28 @@ import toml
 import os
 from datetime import datetime, timedelta
 
-# KIS Mock Trading Base URL
-URL_BASE = "https://openapivts.koreainvestment.com:29443"
-
 # Secrets 로드 (streamlit 대신 직접 로드)
 def load_secrets():
     """secrets.toml 파일에서 API 키를 로드합니다."""
-    secrets_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.streamlit', 'secrets.toml')
+    # Docker 환경변수 SECRETS_DIR 우선 사용
+    secrets_dir = os.environ.get('SECRETS_DIR')
+    if secrets_dir:
+        secrets_path = os.path.join(secrets_dir, '.streamlit', 'secrets.toml')
+    else:
+        secrets_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.streamlit', 'secrets.toml')
+
     try:
         return toml.load(secrets_path)
     except Exception as e:
-        print(f"Error loading secrets: {e}")
+        print(f"Error loading secrets from {secrets_path}: {e}")
         return {}
 
 SECRETS = load_secrets()
+
+# KIS API Base URL (secrets.toml에서 읽거나 기본값 사용)
+# 모의투자: https://openapivts.koreainvestment.com:29443
+# 실투자:   https://openapi.koreainvestment.com:9443
+URL_BASE = SECRETS.get("URL_BASE", "https://openapivts.koreainvestment.com:29443")
 
 def get_base_headers():
     """Returns basic headers for requests."""

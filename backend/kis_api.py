@@ -13,6 +13,14 @@ ACNT_PRDT_CD = SECRETS.get("ACNT_PRDT_CD", "01")
 
 URL_BASE = kis_auth.URL_BASE
 
+# 실투자/모의투자 구분 (URL로 판단)
+IS_REAL_TRADING = "openapi.koreainvestment.com" in URL_BASE
+
+# tr_id 설정 (실투자: TTTC..., 모의투자: VTTC...)
+TR_ID_BALANCE = "TTTC8434R" if IS_REAL_TRADING else "VTTC8434R"
+TR_ID_BUY = "TTTC0802U" if IS_REAL_TRADING else "VTTC0802U"
+TR_ID_SELL = "TTTC0801U" if IS_REAL_TRADING else "VTTC0801U"
+
 def get_stock_info(code, token):
     """
     종목코드로 종목 정보를 조회합니다 (현재가, 종목명 등).
@@ -269,7 +277,7 @@ def get_balance(token):
     url = f"{URL_BASE}/{path}"
 
     headers = kis_auth.get_auth_headers(token)
-    headers["tr_id"] = "VTTC8434R" # Mock trading inquiry
+    headers["tr_id"] = TR_ID_BALANCE  # 실투자/모의투자 자동 구분
 
     params = {
         "CANO": CANO,
@@ -301,8 +309,16 @@ def get_balance(token):
 
             # 실제 주문 가능 금액 반환
             # 모의투자에서는 nrcvb_buy_amt가 None이므로 prvs_rcdl_excc_amt(가수도정산금액) 사용
-            available = output2.get('prvs_rcdl_excc_amt') or output2.get('nrcvb_buy_amt') or output2.get('dnca_tot_amt', 0)
-            return int(available)
+            # 장 마감 후에는 정산 전까지 0으로 표시될 수 있으므로 tot_evlu_amt(총평가금액)도 확인
+            prvs = int(output2.get('prvs_rcdl_excc_amt') or 0)
+            nrcvb = int(output2.get('nrcvb_buy_amt') or 0)
+            dnca = int(output2.get('dnca_tot_amt') or 0)
+            tot_evlu = int(output2.get('tot_evlu_amt') or 0)
+
+            # 우선순위: 가수도정산금액 > 미수없는매수가능 > 예탁금총액 > 총평가금액
+            available = prvs or nrcvb or dnca or tot_evlu
+            print(f"[DEBUG] Selected balance: {available} (prvs={prvs}, nrcvb={nrcvb}, dnca={dnca}, tot_evlu={tot_evlu})")
+            return available
         else:
             print(f"Error fetching balance: {data['msg1']}")
             return 0
@@ -327,7 +343,7 @@ def get_stock_holdings(token, target_code=None):
     url = f"{URL_BASE}/{path}"
 
     headers = kis_auth.get_auth_headers(token)
-    headers["tr_id"] = "VTTC8434R"  # 모의투자 잔고 조회
+    headers["tr_id"] = TR_ID_BALANCE  # 실투자/모의투자 자동 구분
 
     params = {
         "CANO": CANO,
@@ -395,7 +411,7 @@ def buy_market_order(code, quantity, token):
     url = f"{URL_BASE}/{path}"
 
     headers = kis_auth.get_auth_headers(token)
-    headers["tr_id"] = "VTTC0802U" # Mock Trading Cash Buy
+    headers["tr_id"] = TR_ID_BUY  # 실투자/모의투자 자동 구분
 
     data = {
         "CANO": CANO,
@@ -427,7 +443,7 @@ def sell_market_order(code, quantity, token):
     url = f"{URL_BASE}/{path}"
     
     headers = kis_auth.get_auth_headers(token)
-    headers["tr_id"] = "VTTC0801U" # Mock Trading Cash Sell
+    headers["tr_id"] = TR_ID_SELL  # 실투자/모의투자 자동 구분
     
     data = {
         "CANO": CANO,

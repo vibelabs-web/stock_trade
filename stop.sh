@@ -18,8 +18,8 @@ if [ -f ".frontend.pid" ]; then
 fi
 
 # 포트로 강제 종료 (백업)
-lsof -ti:8000 | xargs kill -9 2>/dev/null
-lsof -ti:3000 | xargs kill -9 2>/dev/null
+lsof -ti:8100 | xargs kill -9 2>/dev/null
+lsof -ti:3100 | xargs kill -9 2>/dev/null
 
 echo "✅ 모든 서버가 중지되었습니다."
 
